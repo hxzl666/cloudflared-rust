@@ -21,9 +21,10 @@ pub const KEEP_ALIVE: Duration = Duration::from_secs(1);
 
 pub fn transport_config(ipv6: bool) -> quinn::TransportConfig {
     let mut t = quinn::TransportConfig::default();
-    let big = quinn::VarInt::from_u64(1u64 << 60).unwrap();
-    t.max_concurrent_bidi_streams(big);
-    t.max_concurrent_uni_streams(big);
+    // quinn-proto pre-allocates `0..max_concurrent_*_streams` entries in StreamsState::new,
+    // so keep these bounded (quinn replenishes MAX_STREAMS as streams complete).
+    t.max_concurrent_bidi_streams(quinn::VarInt::from_u32(4096));
+    t.max_concurrent_uni_streams(quinn::VarInt::from_u32(64));
     t.keep_alive_interval(Some(KEEP_ALIVE));
     t.max_idle_timeout(Some(quinn::IdleTimeout::try_from(MAX_IDLE_TIMEOUT).unwrap()));
     t.initial_mtu(if ipv6 { 1252 } else { 1232 });
@@ -341,5 +342,13 @@ mod tests {
         let md = response_metadata(200, &[("Content-Type".into(), b"text/plain".to_vec())]);
         assert_eq!(md[0], ("HttpStatus".into(), "200".into()));
         assert_eq!(md[1], ("HttpHeader:Content-Type".into(), "text/plain".into()));
+    }
+
+    #[tokio::test]
+    async fn transport_and_client_config_valid() {
+        let cc = client_config(rustls::RootCertStore::empty(), false).unwrap();
+        let ep = quinn::Endpoint::client("0.0.0.0:0".parse().unwrap()).unwrap();
+        let _c = ep.connect_with(cc, "127.0.0.1:1".parse().unwrap(), QUIC_SNI).unwrap();
+        assert!(client_config(rustls::RootCertStore::empty(), true).is_ok());
     }
 }
