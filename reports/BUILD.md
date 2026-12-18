@@ -1,0 +1,9 @@
+# cloudflared-rust v0.1.0 build report (acct1)
+
+## Progress log
+- [x] Stage 1: workspace + `cfd-rpc` (own Cap'n Proto codec, RPC framing, tunnelrpc/quic-metadata schemas) — tests pass
+- [x] Stage 2: `cfd-ingress` (config, ingress validation/matching, HTTP/1.1 origin client, WS framing, router) — tests pass
+- [ ] Stage 3: `cfd-protocol` (creds, DNS/SRV, edge discovery, QUIC, H2, supervisor)
+- [ ] Stage 4: `cfd-cli` binary
+- [ ] Stage 5: mock-edge tests
+- [ ] Stage 6: release builds (4 targets), packaging, RSS

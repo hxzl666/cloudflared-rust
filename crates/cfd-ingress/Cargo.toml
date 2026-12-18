@@ -1,0 +1,22 @@
+[package]
+name = "cfd-ingress"
+version.workspace = true
+edition.workspace = true
+
+[dependencies]
+tokio = { workspace = true }
+bytes = { workspace = true }
+rustls = { workspace = true }
+tokio-rustls = { workspace = true }
+rustls-native-certs = { workspace = true }
+webpki-roots = { workspace = true }
+serde = { workspace = true }
+serde_json = { workspace = true }
+serde_yaml_ng = { workspace = true }
+base64 = { workspace = true }
+regex = { workspace = true }
+idna = { workspace = true }
+url = { workspace = true }
+httparse = { workspace = true }
+socket2 = { workspace = true, features = ["all"] }
+ring = { workspace = true }

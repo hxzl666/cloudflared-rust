@@ -1,0 +1,279 @@
+//! Configuration file model (`config.yml` subset) shared by the CLI and ingress compiler.
+
+use serde::de::{self, Deserializer};
+use serde::Deserialize;
+use std::time::Duration;
+
+/// Duration accepting Go-style strings (`"30s"`, `"1m30s"`) or numbers (seconds).
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct Dur(pub Duration);
+
+pub fn parse_go_duration(s: &str) -> Result<Duration, String> {
+    let s = s.trim();
+    if s == "0" {
+        return Ok(Duration::ZERO);
+    }
+    if s.is_empty() {
+        return Err("empty duration".into());
+    }
+    let mut total = 0f64;
+    let mut rest = s;
+    while !rest.is_empty() {
+        let end = rest.find(|c: char| !(c.is_ascii_digit() || c == '.')).unwrap_or(rest.len());
+        if end == 0 {
+            return Err(format!("invalid duration {s:?}"));
+        }
+        let num: f64 = rest[..end].parse().map_err(|_| format!("invalid duration {s:?}"))?;
+        rest = &rest[end..];
+        let uend = rest.find(|c: char| c.is_ascii_digit() || c == '.').unwrap_or(rest.len());
+        let unit = &rest[..uend];
+        rest = &rest[uend..];
+        let mult = match unit {
+            "ns" => 1e-9,
+            "us" | "µs" | "μs" => 1e-6,
+            "ms" => 1e-3,
+            "s" => 1.0,
+            "m" => 60.0,
+            "h" => 3600.0,
+            "" => return Err(format!("missing unit in duration {s:?}")),
+            u => return Err(format!("unknown unit {u:?} in duration {s:?}")),
+        };
+        total += num * mult;
+    }
+    Ok(Duration::from_secs_f64(total))
+}
+
+impl<'de> Deserialize<'de> for Dur {
+    fn deserialize<D: Deserializer<'de>>(d: D) -> Result<Self, D::Error> {
+        struct V;
+        impl de::Visitor<'_> for V {
+            type Value = Dur;
+            fn expecting(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+                write!(f, "a duration string like \"30s\" or a number of seconds")
+            }
+            fn visit_str<E: de::Error>(self, v: &str) -> Result<Dur, E> {
+                parse_go_duration(v).map(Dur).map_err(E::custom)
+            }
+            fn visit_u64<E: de::Error>(self, v: u64) -> Result<Dur, E> {
+                Ok(Dur(Duration::from_secs(v)))
+            }
+            fn visit_i64<E: de::Error>(self, v: i64) -> Result<Dur, E> {
+                Ok(Dur(Duration::from_secs(v.max(0) as u64)))
+            }
+            fn visit_f64<E: de::Error>(self, v: f64) -> Result<Dur, E> {
+                Ok(Dur(Duration::from_secs_f64(v.max(0.0))))
+            }
+        }
+        d.deserialize_any(V)
+    }
+}
+
+#[derive(Debug, Clone, Default, Deserialize)]
+pub struct OriginRequestCfg {
+    #[serde(rename = "connectTimeout")]
+    pub connect_timeout: Option<Dur>,
+    #[serde(rename = "tlsTimeout")]
+    pub tls_timeout: Option<Dur>,
+    #[serde(rename = "tcpKeepAlive")]
+    pub tcp_keep_alive: Option<Dur>,
+    #[serde(rename = "noHappyEyeballs")]
+    pub no_happy_eyeballs: Option<bool>,
+    #[serde(rename = "keepAliveConnections")]
+    pub keep_alive_connections: Option<u32>,
+    #[serde(rename = "keepAliveTimeout")]
+    pub keep_alive_timeout: Option<Dur>,
+    #[serde(rename = "httpHostHeader")]
+    pub http_host_header: Option<String>,
+    #[serde(rename = "originServerName")]
+    pub origin_server_name: Option<String>,
+    #[serde(rename = "matchSNItoHost")]
+    pub match_sni_to_host: Option<bool>,
+    #[serde(rename = "caPool")]
+    pub ca_pool: Option<String>,
+    #[serde(rename = "noTLSVerify")]
+    pub no_tls_verify: Option<bool>,
+    #[serde(rename = "disableChunkedEncoding")]
+    pub disable_chunked_encoding: Option<bool>,
+    #[serde(rename = "http2Origin")]
+    pub http2_origin: Option<bool>,
+}
+
+pub const ORIGIN_REQUEST_KEYS: &[&str] = &[
+    "connectTimeout",
+    "tlsTimeout",
+    "tcpKeepAlive",
+    "noHappyEyeballs",
+    "keepAliveConnections",
+    "keepAliveTimeout",
+    "httpHostHeader",
+    "originServerName",
+    "matchSNItoHost",
+    "caPool",
+    "noTLSVerify",
+    "disableChunkedEncoding",
+    "bastionMode",
+    "proxyAddress",
+    "proxyPort",
+    "proxyType",
+    "ipRules",
+    "http2Origin",
+    "access",
+];
+
+#[derive(Debug, Clone, Default, Deserialize)]
+pub struct RuleCfg {
+    #[serde(default)]
+    pub hostname: String,
+    #[serde(default)]
+    pub path: String,
+    #[serde(default)]
+    pub service: String,
+    #[serde(default, rename = "originRequest")]
+    pub origin_request: OriginRequestCfg,
+}
+
+const RULE_KEYS: &[&str] = &["hostname", "path", "service", "originRequest"];
+
+/// Top-level configuration subset (unknown keys are tolerated; see [`Config::unknown_keys`]).
+#[derive(Debug, Clone, Default, Deserialize)]
+pub struct Config {
+    pub tunnel: Option<String>,
+    #[serde(rename = "credentials-file")]
+    pub credentials_file: Option<String>,
+    #[serde(default)]
+    pub ingress: Vec<RuleCfg>,
+    pub protocol: Option<String>,
+    pub loglevel: Option<String>,
+    #[serde(rename = "ha-connections")]
+    pub ha_connections: Option<u32>,
+    #[serde(default, rename = "originRequest")]
+    pub origin_request: OriginRequestCfg,
+    pub url: Option<String>,
+    pub token: Option<String>,
+    #[serde(rename = "token-file")]
+    pub token_file: Option<String>,
+    pub region: Option<String>,
+    #[serde(rename = "edge-ip-version")]
+    pub edge_ip_version: Option<String>,
+    #[serde(rename = "grace-period")]
+    pub grace_period: Option<Dur>,
+    pub retries: Option<u32>,
+    pub metrics: Option<String>,
+    pub cacert: Option<String>,
+    pub edge: Option<EdgeList>,
+    #[serde(skip)]
+    pub source: Option<String>,
+}
+
+/// `edge:` may be a single address or a list.
+#[derive(Debug, Clone, Deserialize)]
+#[serde(untagged)]
+pub enum EdgeList {
+    One(String),
+    Many(Vec<String>),
+}
+
+/// Top-level keys that official cloudflared understands (flags are valid config keys).
+const KNOWN_TOP_LEVEL: &[&str] = &[
+    "tunnel", "credentials-file", "ingress", "protocol", "loglevel", "ha-connections", "originRequest", "url", "token",
+    "token-file", "region", "edge-ip-version", "grace-period", "retries", "metrics", "cacert", "edge", "warp-routing",
+    "logfile", "log-directory", "transport-loglevel", "no-autoupdate", "autoupdate-freq", "origincert", "pidfile",
+    "max-edge-addr-retries", "quick-service", "label", "tag", "management-diagnostics", "post-quantum", "name",
+    "hostname", "no-tls-verify", "http-host-header", "proxy-dns", "edge-bind-address", "features", "rpc-timeout",
+    "write-stream-timeout", "dial-edge-timeout", "api-url", "trace-output", "is-autoupdated", "overwrite-dns",
+];
+
+impl Config {
+    pub fn from_yaml(text: &str) -> Result<Config, String> {
+        if text.trim().is_empty() {
+            return Ok(Config::default());
+        }
+        serde_yaml_ng::from_str::<Option<Config>>(text).map(|c| c.unwrap_or_default()).map_err(|e| e.to_string())
+    }
+
+    pub fn from_json(text: &str) -> Result<Config, String> {
+        serde_json::from_str::<Option<Config>>(text).map(|c| c.unwrap_or_default()).map_err(|e| e.to_string())
+    }
+}
+
+/// Collect warnings about keys official cloudflared would not use.
+pub fn unknown_keys(raw: &serde_yaml_ng::Value) -> Vec<String> {
+    let mut out = Vec::new();
+    let Some(map) = raw.as_mapping() else { return out };
+    for (k, v) in map {
+        let Some(key) = k.as_str() else { continue };
+        if !KNOWN_TOP_LEVEL.contains(&key) {
+            out.push(format!("field {key} not found in type config.configFileSettings"));
+            continue;
+        }
+        match key {
+            "ingress" => {
+                if let Some(rules) = v.as_sequence() {
+                    for (i, r) in rules.iter().enumerate() {
+                        if let Some(rm) = r.as_mapping() {
+                            for (rk, rv) in rm {
+                                match rk.as_str() {
+                                    Some(n) if RULE_KEYS.contains(&n) => {
+                                        if n == "originRequest" {
+                                            origin_keys(rv, &mut out, &format!("ingress[{i}].originRequest"));
+                                        }
+                                    }
+                                    Some(n) => out.push(format!("ingress[{i}]: field {n} not found in type config.UnvalidatedIngressRule")),
+                                    None => {}
+                                }
+                            }
+                        }
+                    }
+                }
+            }
+            "originRequest" => origin_keys(v, &mut out, "originRequest"),
+            _ => {}
+        }
+    }
+    out
+}
+
+fn origin_keys(v: &serde_yaml_ng::Value, out: &mut Vec<String>, ctx: &str) {
+    if let Some(m) = v.as_mapping() {
+        for k in m.keys() {
+            if let Some(n) = k.as_str() {
+                if !ORIGIN_REQUEST_KEYS.contains(&n) {
+                    out.push(format!("{ctx}: field {n} not found in type config.OriginRequestConfig"));
+                }
+            }
+        }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn durations() {
+        assert_eq!(parse_go_duration("30s").unwrap(), Duration::from_secs(30));
+        assert_eq!(parse_go_duration("1m30s").unwrap(), Duration::from_secs(90));
+        assert_eq!(parse_go_duration("1.5s").unwrap(), Duration::from_millis(1500));
+        assert!(parse_go_duration("30").is_err());
+        assert!(parse_go_duration("abc").is_err());
+    }
+
+    #[test]
+    fn yaml_parse() {
+        let c = Config::from_yaml(
+            "tunnel: abc\ncredentials-file: /x.json\nprotocol: http2\nha-connections: 2\noriginRequest:\n  connectTimeout: 5s\n  noTLSVerify: true\ningress:\n  - hostname: a.example.com\n    service: http://localhost:1\n  - service: http_status:404\n",
+        )
+        .unwrap();
+        assert_eq!(c.tunnel.as_deref(), Some("abc"));
+        assert_eq!(c.ingress.len(), 2);
+        assert_eq!(c.origin_request.connect_timeout.unwrap().0, Duration::from_secs(5));
+        assert_eq!(c.origin_request.no_tls_verify, Some(true));
+    }
+
+    #[test]
+    fn warnings() {
+        let v: serde_yaml_ng::Value = serde_yaml_ng::from_str("foo: 1\ningress:\n  - service: x\n    bogus: 2\n").unwrap();
+        let w = unknown_keys(&v);
+        assert_eq!(w.len(), 2, "{w:?}");
+    }
+}

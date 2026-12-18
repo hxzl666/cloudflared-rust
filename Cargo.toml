@@ -1,0 +1,43 @@
+[workspace]
+resolver = "2"
+members = ["crates/cfd-rpc", "crates/cfd-protocol", "crates/cfd-ingress", "crates/cfd-cli"]
+
+[workspace.package]
+version = "0.1.0"
+edition = "2024"
+license = "Apache-2.0"
+rust-version = "1.85"
+
+[workspace.dependencies]
+tokio = { version = "1", default-features = false, features = ["rt-multi-thread", "net", "time", "signal", "io-util", "sync", "macros", "fs"] }
+bytes = "1"
+quinn = { version = "0.11", default-features = false, features = ["runtime-tokio", "rustls-ring"] }
+rustls = { version = "0.23", default-features = false, features = ["ring", "std", "tls12"] }
+tokio-rustls = { version = "0.26", default-features = false, features = ["ring"] }
+rustls-native-certs = "0.8"
+webpki-roots = "1"
+h2 = "0.4"
+http = "1"
+serde = { version = "1", features = ["derive"] }
+serde_json = "1"
+serde_yaml_ng = "0.10"
+base64 = "0.22"
+regex = { version = "1", default-features = false, features = ["std", "perf", "unicode"] }
+idna = "1"
+url = "2"
+httparse = "1"
+socket2 = "0.6"
+ring = "0.17"
+rand = "0.9"
+rcgen = "0.14"
+
+[profile.release]
+opt-level = "s"
+lto = "thin"
+codegen-units = 1
+strip = true
+panic = "abort"
+debug = false
+
+[profile.dev]
+debug = 0
