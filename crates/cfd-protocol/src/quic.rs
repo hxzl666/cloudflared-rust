@@ -61,29 +61,42 @@ pub async fn serve(addr: SocketAddr, ctx: ConnCtx) -> Result<(), ConnError> {
     let connecting = endpoint
         .connect_with(cc, addr, QUIC_SNI)
         .map_err(|e| ConnError::Dial { msg: e.to_string(), ipv6: addr.is_ipv6() })?;
-    let conn = match tokio::time::timeout(HANDSHAKE_IDLE_TIMEOUT, connecting).await {
-        Err(_) => return Err(ConnError::QuicBroken("handshake timeout".into())),
-        Ok(Err(quinn::ConnectionError::TimedOut)) => return Err(ConnError::QuicBroken("handshake timeout".into())),
-        Ok(Err(e)) => return Err(ConnError::Dial { msg: e.to_string(), ipv6: addr.is_ipv6() }),
-        Ok(Ok(c)) => c,
+    let mut sd = ctx.shutdown.clone();
+    let conn = tokio::select! {
+        biased;
+        _ = sd.wait_for(|v| *v) => return Ok(()),
+        r = tokio::time::timeout(HANDSHAKE_IDLE_TIMEOUT, connecting) => match r {
+            Err(_) => return Err(ConnError::QuicBroken("handshake timeout".into())),
+            Ok(Err(quinn::ConnectionError::TimedOut)) => return Err(ConnError::QuicBroken("handshake timeout".into())),
+            Ok(Err(e)) => return Err(ConnError::Dial { msg: e.to_string(), ipv6: addr.is_ipv6() }),
+            Ok(Ok(c)) => c,
+        },
     };
     let local_ip: Option<IpAddr> = endpoint.local_addr().ok().map(|a| a.ip()).filter(|ip| !ip.is_unspecified());
 
-    let (send, recv) = conn.open_bi().await.map_err(map_conn_err)?;
+    let (send, recv) = tokio::select! {
+        biased;
+        _ = sd.wait_for(|v| *v) => {
+            conn.close(quinn::VarInt::from_u32(0), b"graceful shutdown");
+            return Ok(());
+        }
+        r = conn.open_bi() => r.map_err(map_conn_err)?,
+    };
 
     let acceptor = {
         let conn = conn.clone();
         let router = ctx.shared.router.clone();
         let inflight = ctx.inflight.clone();
+        let shutdown = ctx.shutdown.clone();
         tokio::spawn(async move {
             loop {
                 match conn.accept_bi().await {
                     Ok((s, r)) => {
                         let router = router.clone();
-                        let guard = inflight.enter();
+                        let inflight = inflight.clone();
+                        let shutdown = shutdown.clone();
                         tokio::spawn(async move {
-                            let _g = guard;
-                            handle_stream(s, r, router).await;
+                            handle_stream(s, r, router, inflight, shutdown).await;
                         });
                     }
                     Err(_) => break,
@@ -101,32 +114,51 @@ pub async fn serve(addr: SocketAddr, ctx: ConnCtx) -> Result<(), ConnError> {
     }
     conn.close(quinn::VarInt::from_u32(0), b"graceful shutdown");
     acceptor.abort();
-    let _ = tokio::time::timeout(Duration::from_millis(500), endpoint.wait_idle()).await;
+    let _ = tokio::time::timeout(Duration::from_millis(100), endpoint.wait_idle()).await;
     res
 }
 
-async fn handle_stream(mut send: quinn::SendStream, mut recv: quinn::RecvStream, router: Arc<Router>) {
+const STREAM_SIG_TIMEOUT: Duration = Duration::from_secs(5);
+
+async fn handle_stream(
+    mut send: quinn::SendStream,
+    mut recv: quinn::RecvStream,
+    router: Arc<Router>,
+    inflight: Arc<crate::ctrl::Inflight>,
+    mut shutdown: tokio::sync::watch::Receiver<bool>,
+) {
     let mut sig = [0u8; 6];
-    if recv.read_exact(&mut sig).await.is_err() {
+    let sig_ok = tokio::select! {
+        biased;
+        _ = shutdown.wait_for(|v| *v) => false,
+        r = tokio::time::timeout(STREAM_SIG_TIMEOUT, recv.read_exact(&mut sig)) => {
+            matches!(r, Ok(Ok(())))
+        }
+    };
+    if !sig_ok {
         return;
     }
     if sig == RPC_STREAM_SIGNATURE {
         let rt = router.clone();
-        let res = rpc::serve_cloudflared_with_timeout(
-            &mut recv,
-            &mut send,
-            move |version, cfg| {
-                let (v, err) = rt.apply_remote_config(version, cfg);
-                ConfigApplied { version: v, err }
-            },
-            Duration::from_secs(5),
-        )
-        .await;
+        let res = tokio::select! {
+            biased;
+            _ = shutdown.wait_for(|v| *v) => return,
+            r = rpc::serve_cloudflared_with_timeout(
+                &mut recv,
+                &mut send,
+                move |version, cfg| {
+                    let (v, err) = rt.apply_remote_config(version, cfg);
+                    ConfigApplied { version: v, err }
+                },
+                Duration::from_secs(5),
+            ) => r,
+        };
         if let Err(e) = res {
             cfd_ingress::log_debug!("edge RPC stream ended: {e}");
         }
         let _ = send.finish();
     } else if sig == DATA_STREAM_SIGNATURE {
+        let _g = inflight.enter();
         handle_data_stream(send, recv, router).await;
     } else {
         cfd_ingress::log_warn!("unknown QUIC stream signature {sig:02x?}");

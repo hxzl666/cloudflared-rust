@@ -7,6 +7,7 @@
 - [x] Stage 4: `cfd-cli` binary (`cloudflared-rust` v0.1.0: `--version`/`version --short`, `tunnel --url` quick tunnel client, `tunnel run`, `tunnel ingress validate`, signal handling, optional `--metrics`) — 6 unit + 3 CLI integration tests pass
 - [x] Stage 5: mock-edge tests (QUIC framing/RPC replay, inverted HTTP/2 end-to-end, `auto` QUIC->H2 fallback, remote config push, graceful `unregisterConnection` shutdown) — 4 tests pass (59 total across workspace)
 - [x] Stage 6: 4-target release builds (`amd64` glibc+musl, `arm64` glibc+musl), packaging (`package/cloudflared-rust-v0.1.0-linux-release.tar.gz` + `SHA256SUMS`), E2E attempts, RSS comparison vs official `cloudflared`
+- [x] Rework (post-VERIFY / E2E-SYDNEY): fixed P1-1 (`h2t.rs` out-of-range status panic), P1-2 (`capnp.rs` malformed message bounds/capacity/overflow panics), P2-1 (`creds.rs` multibyte UTF-8 UUID panic), P2-3 (`quic.rs` stream signature read timeout), P2-4 (`creds.rs` ≥ 32-byte secret check), P2-5 (`h2t.rs` dead code), and SIGTERM graceful shutdown stalls; added 7 regression tests (66 total pass); rebuilt all 4 targets and repackaged `v0.1.0`
 
 ---
 
@@ -34,16 +35,26 @@ Cargo workspace (`edition = "2024"`, version `0.1.0`, binary name `cloudflared-r
 
 ## 2. Test Results (Verbatim Counts)
 
-Command: `CARGO_BUILD_JOBS=2 cargo test --workspace` — **59 passed, 0 failed, 0 ignored**:
+Command: `CARGO_BUILD_JOBS=2 cargo test --workspace --offline` — **66 passed, 0 failed, 0 ignored**:
 
 | Test Binary / Crate | Result |
 |---|---|
-| `cfd-cli` unit tests (`src/lib.rs`) | `test result: ok. 6 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 0.00s` |
-| `cfd-cli` integration tests (`tests/cli_integration.rs`) | `test result: ok. 3 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 0.02s` |
+| `cfd-cli` unit tests (`src/lib.rs`) | `test result: ok. 6 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 0.01s` |
+| `cfd-cli` integration tests (`tests/cli_integration.rs`) | `test result: ok. 4 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 0.28s` |
 | `cfd-ingress` unit tests (`src/lib.rs`) | `test result: ok. 14 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 0.01s` |
-| `cfd-protocol` unit tests (`src/lib.rs`) | `test result: ok. 23 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 0.08s` |
-| `cfd-protocol` mock-edge tests (`tests/mock_edge.rs`) | `test result: ok. 4 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 5.38s` |
-| `cfd-rpc` unit tests (`src/lib.rs`) | `test result: ok. 9 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 0.00s` |
+| `cfd-protocol` unit tests (`src/lib.rs`) | `test result: ok. 26 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 0.07s` |
+| `cfd-protocol` mock-edge tests (`tests/mock_edge.rs`) | `test result: ok. 4 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 5.18s` |
+| `cfd-rpc` unit tests (`src/lib.rs`) | `test result: ok. 12 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 0.00s` |
+
+### Rework Fixes & Regression Tests (VERIFY.md + E2E-SYDNEY.md)
+- **P1-1 (`crates/cfd-protocol/src/h2t.rs`):** `origin_response()` now validates status codes via `http::StatusCode::from_u16` (falling back to `502` on out-of-range codes such as `0`, `99`, `1000`, `u16::MAX`) and removes `.expect("valid response")`. Regression test: `h2t::tests::origin_response_out_of_range_status_falls_back_to_502`.
+- **P1-2 (`crates/cfd-rpc/src/capnp.rs`):** Replaced all unchecked `self.segs[...]` indexing with `.get(...)`, validated double-far `c_seg` bounds, rejected negative composite-list counts and non-struct tags, capped list element counts at `MAX_LIST_ELEMENTS = 65_536` (preventing zero-stride OOM/capacity overflow), and used checked arithmetic throughout `from_bytes`, `read_message_after`, `word`, `follow`, `resolve_struct`, `data_bytes`, `byte_list`, `struct_list`, and `text_list`. Regression tests: `capnp::tests::malformed_double_far_bad_segment_returns_err`, `malformed_struct_list_negative_and_huge_counts_return_err`, `malformed_text_list_huge_count_returns_err`.
+- **P2-1 & P2-4 (`crates/cfd-protocol/src/creds.rs`):** `parse_uuid()` now validates ASCII before slicing (fixing the multibyte UTF-8 panic) and `build()` enforces the SPEC §1.6 minimum 32-byte tunnel secret length. Regression tests: `creds::tests::parse_uuid_multibyte_does_not_panic`, `creds::tests::short_tunnel_secret_rejected`.
+- **P2-3 (`crates/cfd-protocol/src/quic.rs`) & P2-5 (`crates/cfd-protocol/src/h2t.rs`):** Added a 5s timeout + shutdown select on the 6-byte QUIC stream signature read in `handle_stream()`, and removed the unused `method_head` binding in `h2t.rs`.
+- **SIGTERM Graceful Shutdown (`app.rs`, `supervisor.rs`, `ctrl.rs`, `quic.rs`, `h2t.rs`):** Registered `SIGTERM` synchronously in `install_signal_handler()`, wired `shutdown` into `Edge::discover()`, QUIC/H2 connect/handshake/control-stream wait, `registerConnection`/`updateLocalConfiguration`, and edge-initiated QUIC RPC streams; scoped QUIC `inflight` tracking strictly to data streams; capped `unregisterConnection` RPC timeout at `grace.min(2s)` (was 30s) and post-close flush wait at `100ms` (was 500ms/300ms). Regression test: `cli_integration::cli_sigterm_graceful_shutdown_during_stalled_edge` (exits 0 in <1s).
+- **Documented / Deferred P2s:**
+  - **P2-2 (`hello_world` service):** Explicitly out of scope per SPEC §2.3.
+  - **P2-6 (error wording & bad-token exit code 1 vs 255):** Minor formatting/exit-code difference not required by SPEC.
 
 ### CLI & `tunnel ingress validate` Parity vs Official `cloudflared` (`2026.10.7`)
 - `--version` / `version --short`: format parity verified (`cloudflared version 0.1.0 (built cloudflared-rust)` / `0.1.0`).
@@ -59,15 +70,15 @@ Profile: `opt-level = "s"`, `lto = "thin"`, `codegen-units = 1`, `strip = true`,
 
 | Target | Artifact Name (in tarball) | Size (bytes / MiB) | Linkage | SHA256 |
 |---|---|---|---|---|
-| `x86_64-unknown-linux-gnu` | `cloudflared-rust-linux-amd64-glibc` | `5,116,152` (4.9 MiB) | dynamically linked (glibc), stripped | `78ea1c5d5f8fb8d5cc0a4f3e8cc2c6e7fdc4fa9d15d67aca32b5c44c8ec4b3fb` |
-| `x86_64-unknown-linux-musl` | `cloudflared-rust-linux-amd64-musl` | `5,221,856` (5.0 MiB) | static-pie linked (musl), stripped | `cc7274fe78e7422d85e3eb3eac0b3ac5fad172f2f2e7be9b75a9ff04ce9f008a` |
-| `aarch64-unknown-linux-gnu` | `cloudflared-rust-linux-arm64-glibc` | `4,537,816` (4.4 MiB) | dynamically linked (ARM64 glibc), stripped | `e94f1d9a3c1017840a00619b2c9bf226bb3de029442c4904d2bda4d92649d21b` |
-| `aarch64-unknown-linux-musl` | `cloudflared-rust-linux-arm64-musl` | `4,275,136` (4.1 MiB) | statically linked (ARM64 musl), stripped | `c2ea556d773aafa9ece93821051226cb0f58dcf49bf60ba491a5a7eac16aff84` |
+| `x86_64-unknown-linux-gnu` | `cloudflared-rust-linux-amd64-glibc` | `5,131,704` (4.9 MiB) | dynamically linked (glibc), stripped | `dfe17a9d0fb5c0290a3d43f62750754afbd8dab24378b266aaa6eeef84745946` |
+| `x86_64-unknown-linux-musl` | `cloudflared-rust-linux-amd64-musl` | `5,234,144` (5.0 MiB) | static-pie linked (musl), stripped | `1997546eb499ab674335097b08a65471e5f7fb35d841a44d3349ea9029909549` |
+| `aarch64-unknown-linux-gnu` | `cloudflared-rust-linux-arm64-glibc` | `4,603,352` (4.4 MiB) | dynamically linked (ARM64 glibc), stripped | `616599911e1dc709da31e19e66f4a7429e81c3f2a91b428a8a04d4490aecfb38` |
+| `aarch64-unknown-linux-musl` | `cloudflared-rust-linux-arm64-musl` | `4,275,136` (4.1 MiB) | statically linked (ARM64 musl), stripped | `346345d7724664ef24c7817b968ce01e91ddb4361829dcec29943a2437e907fb` |
 
-- **Official Go `cloudflared` (`2026.10.7` linux/amd64) size:** `40,274,445` bytes (39 MiB) — `cloudflared-rust` is **~8.0x smaller** (well under the SPEC 12 MiB target and 8 MiB stretch target).
+- **Official Go `cloudflared` (`2026.10.7` linux/amd64) size:** `40,274,445` bytes (39 MiB) — `cloudflared-rust` is **~7.8x smaller** (well under the SPEC 12 MiB target and 8 MiB stretch target).
 - **Release Package:** `package/cloudflared-rust-v0.1.0-linux-release.tar.gz`
-  - Size: `8,327,348` bytes (8.0 MiB)
-  - SHA256 (`package/SHA256SUMS`): `2b0c42037deae5a38196849d1947d505e416ec1b9d2e2f2e1b36cdf8e8948a89`
+  - Size: `8,347,358` bytes (8.0 MiB)
+  - SHA256 (`package/SHA256SUMS`): `366e4b949513cb5f892386a1bc2396f32f1fd97d2b2fb8f3f56ca7dbddfe8823`
   - Both `amd64-glibc` and `amd64-musl` binaries were smoke-tested (`--version`) on this host.
 
 ---

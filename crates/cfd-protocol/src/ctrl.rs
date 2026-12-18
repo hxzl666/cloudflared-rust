@@ -177,13 +177,18 @@ where
             num_previous_attempts: ctx.attempts,
         },
     };
-    let resp = tokio::time::timeout(Duration::from_secs(15), client.register_connection(&params))
-        .await
-        .map_err(|_| ConnError::Rpc("registerConnection timed out".into()))?
-        .map_err(|e| match e {
-            RpcError::Io(e) => ConnError::Closed(e.to_string()),
-            e => ConnError::Rpc(e.to_string()),
-        })?;
+    let mut shutdown = ctx.shutdown.clone();
+    let resp = tokio::select! {
+        biased;
+        _ = shutdown.wait_for(|v| *v) => return Ok(()),
+        r = tokio::time::timeout(Duration::from_secs(15), client.register_connection(&params)) => {
+            r.map_err(|_| ConnError::Rpc("registerConnection timed out".into()))?
+                .map_err(|e| match e {
+                    RpcError::Io(e) => ConnError::Closed(e.to_string()),
+                    e => ConnError::Rpc(e.to_string()),
+                })?
+        }
+    };
     let details = match resp {
         ConnectionResponse::Details(d) => d,
         ConnectionResponse::Error(e) => {
@@ -198,17 +203,24 @@ where
 
     if ctx.index == 0 && !details.tunnel_is_remotely_managed {
         if let Some(cfg) = &sh.local_config {
-            if let Err(e) = client.update_local_configuration(cfg).await {
-                cfdlog_warn(format!("updateLocalConfiguration failed: {e}"));
+            tokio::select! {
+                biased;
+                _ = shutdown.wait_for(|v| *v) => return Ok(()),
+                r = tokio::time::timeout(Duration::from_secs(10), client.update_local_configuration(cfg)) => {
+                    match r {
+                        Ok(Ok(())) => {}
+                        Ok(Err(e)) => cfdlog_warn(format!("updateLocalConfiguration failed: {e}")),
+                        Err(_) => cfdlog_warn("updateLocalConfiguration timed out".into()),
+                    }
+                }
             }
         }
     }
 
-    let mut shutdown = ctx.shutdown.clone();
     match client.idle_until(&mut shutdown).await {
         Ok(true) => {
             // graceful: unregister, then the caller drains in-flight streams.
-            let limit = sh.grace.min(Duration::from_secs(30)).max(Duration::from_secs(1));
+            let limit = sh.grace.min(Duration::from_secs(2)).max(Duration::from_millis(200));
             match tokio::time::timeout(limit, client.unregister_connection()).await {
                 Ok(Ok(())) => {}
                 Ok(Err(e)) => cfdlog_warn(format!("unregisterConnection failed: {e}")),

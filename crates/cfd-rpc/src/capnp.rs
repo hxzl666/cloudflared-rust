@@ -9,6 +9,7 @@ use tokio::io::{AsyncRead, AsyncReadExt};
 
 const MAX_MESSAGE_BYTES: usize = 32 * 1024 * 1024;
 const MAX_SEGMENTS: usize = 512;
+const MAX_LIST_ELEMENTS: usize = 65_536;
 
 fn bad(msg: &str) -> io::Error {
     io::Error::new(io::ErrorKind::InvalidData, format!("capnp: {msg}"))
@@ -237,11 +238,12 @@ pub async fn read_message_after<R: AsyncRead + Unpin>(r: &mut R, first_byte: u8)
     for _ in 0..nseg {
         r.read_exact(&mut b4).await?;
         let w = u32::from_le_bytes(b4) as usize;
-        total = total.checked_add(w * 8).ok_or_else(|| bad("size overflow"))?;
+        let bytes = w.checked_mul(8).ok_or_else(|| bad("size overflow"))?;
+        total = total.checked_add(bytes).ok_or_else(|| bad("size overflow"))?;
         if total > MAX_MESSAGE_BYTES {
             return Err(bad("message too large"));
         }
-        sizes.push(w * 8);
+        sizes.push(bytes);
     }
     if nseg % 2 == 0 {
         r.read_exact(&mut b4).await?; // padding to 8 bytes
@@ -271,12 +273,18 @@ impl Message {
         if nseg % 2 == 0 {
             pos += 4;
         }
-        let mut segs = Vec::new();
+        let mut segs = Vec::with_capacity(nseg);
+        let mut total = 0usize;
         for i in 0..nseg {
-            let sz = rd(4 + i * 4)? as usize * 8;
-            let s = buf.get(pos..pos + sz).ok_or_else(|| bad("truncated segment"))?;
+            let sz = (rd(4 + i * 4)? as usize).checked_mul(8).ok_or_else(|| bad("size overflow"))?;
+            total = total.checked_add(sz).ok_or_else(|| bad("size overflow"))?;
+            if total > MAX_MESSAGE_BYTES {
+                return Err(bad("message too large"));
+            }
+            let end = pos.checked_add(sz).ok_or_else(|| bad("size overflow"))?;
+            let s = buf.get(pos..end).ok_or_else(|| bad("truncated segment"))?;
             segs.push(s.to_vec());
-            pos += sz;
+            pos = end;
         }
         Ok(Message { segs })
     }
@@ -287,7 +295,8 @@ impl Message {
 
     fn word(&self, seg: usize, off: usize) -> io::Result<u64> {
         let s = self.segs.get(seg).ok_or_else(|| bad("bad segment id"))?;
-        s.get(off..off + 8)
+        let end = off.checked_add(8).ok_or_else(|| bad("pointer out of bounds"))?;
+        s.get(off..end)
             .map(|b| u64::from_le_bytes(b.try_into().unwrap()))
             .ok_or_else(|| bad("pointer out of bounds"))
     }
@@ -318,12 +327,18 @@ impl Message {
                     Ok(Some((pad_seg, target as usize, land)))
                 } else {
                     let far = self.word(pad_seg, pad_off)?;
-                    let tag = self.word(pad_seg, pad_off + 8)?;
+                    let tag_off = pad_off.checked_add(8).ok_or_else(|| bad("pointer out of bounds"))?;
+                    let tag = self.word(pad_seg, tag_off)?;
                     if far & 3 != 2 || far & 4 != 0 {
                         return Err(bad("bad double far"));
                     }
                     let c_seg = (far >> 32) as usize;
-                    let c_off = ((far >> 3) & 0x1fff_ffff) as usize * 8;
+                    if c_seg >= self.segs.len() {
+                        return Err(bad("bad segment id"));
+                    }
+                    let c_off = (((far >> 3) & 0x1fff_ffff) as usize)
+                        .checked_mul(8)
+                        .ok_or_else(|| bad("pointer out of bounds"))?;
                     Ok(Some((c_seg, c_off, tag)))
                 }
             }
@@ -345,8 +360,10 @@ impl Message {
         }
         let dw = ((p >> 32) & 0xffff) as u16;
         let pw = ((p >> 48) & 0xffff) as u16;
-        let end = off + (dw as usize + pw as usize) * 8;
-        if end > self.segs.get(s).map(|v| v.len()).unwrap_or(0) {
+        let size = (dw as usize + pw as usize) * 8;
+        let end = off.checked_add(size).ok_or_else(|| bad("struct out of bounds"))?;
+        let seg_len = self.segs.get(s).ok_or_else(|| bad("bad segment id"))?.len();
+        if end > seg_len {
             return Err(bad("struct out of bounds"));
         }
         Ok(Some(StructR { m: self, seg: s, off, dw, pw }))
@@ -366,8 +383,14 @@ pub struct StructR<'a> {
 impl<'a> StructR<'a> {
     fn data_bytes<const N: usize>(&self, byte: usize) -> [u8; N] {
         let mut out = [0u8; N];
-        if byte + N <= self.dw as usize * 8 {
-            out.copy_from_slice(&self.m.segs[self.seg][self.off + byte..self.off + byte + N]);
+        if let Some(end_rel) = byte.checked_add(N) {
+            if end_rel <= self.dw as usize * 8 {
+                if let (Some(start), Some(end)) = (self.off.checked_add(byte), self.off.checked_add(end_rel)) {
+                    if let Some(slice) = self.m.segs.get(self.seg).and_then(|s| s.get(start..end)) {
+                        out.copy_from_slice(slice);
+                    }
+                }
+            }
         }
         out
     }
@@ -422,8 +445,9 @@ impl<'a> StructR<'a> {
             return Err(bad("expected byte list"));
         }
         let n = (p >> 35) as usize;
-        let s = &self.m.segs[seg];
-        let b = s.get(off..off + n).ok_or_else(|| bad("list out of bounds"))?;
+        let s = self.m.segs.get(seg).ok_or_else(|| bad("bad segment id"))?;
+        let end = off.checked_add(n).ok_or_else(|| bad("list out of bounds"))?;
+        let b = s.get(off..end).ok_or_else(|| bad("list out of bounds"))?;
         Ok(Some((b, n)))
     }
 
@@ -450,15 +474,30 @@ impl<'a> StructR<'a> {
         }
         let words = (p >> 35) as usize;
         let tag = self.m.word(seg, off)?;
-        let count = ((tag as u32 as i32) >> 2) as usize;
+        if tag & 3 != 0 {
+            return Err(bad("expected struct tag"));
+        }
+        let raw_count = (tag as u32 as i32) >> 2;
+        if raw_count < 0 {
+            return Err(bad("negative list count"));
+        }
+        let count = raw_count as usize;
+        if count > MAX_LIST_ELEMENTS {
+            return Err(bad("list too large"));
+        }
         let dw = ((tag >> 32) & 0xffff) as u16;
         let pw = ((tag >> 48) & 0xffff) as u16;
         let stride = (dw as usize + pw as usize) * 8;
-        if count * stride > words * 8 || off + 8 + count * stride > self.m.segs[seg].len() {
+        let total_bytes = count.checked_mul(stride).ok_or_else(|| bad("list size overflow"))?;
+        let word_bytes = words.checked_mul(8).ok_or_else(|| bad("list size overflow"))?;
+        let seg_len = self.m.segs.get(seg).ok_or_else(|| bad("bad segment id"))?.len();
+        let data_start = off.checked_add(8).ok_or_else(|| bad("list out of bounds"))?;
+        let data_end = data_start.checked_add(total_bytes).ok_or_else(|| bad("list out of bounds"))?;
+        if total_bytes > word_bytes || data_end > seg_len {
             return Err(bad("list out of bounds"));
         }
         Ok((0..count)
-            .map(|i| StructR { m: self.m, seg, off: off + 8 + i * stride, dw, pw })
+            .map(|i| StructR { m: self.m, seg, off: data_start + i * stride, dw, pw })
             .collect())
     }
 
@@ -470,6 +509,15 @@ impl<'a> StructR<'a> {
             return Err(bad("expected pointer list"));
         }
         let count = (p >> 35) as usize;
+        if count > MAX_LIST_ELEMENTS {
+            return Err(bad("list too large"));
+        }
+        let seg_len = self.m.segs.get(seg).ok_or_else(|| bad("bad segment id"))?.len();
+        let list_bytes = count.checked_mul(8).ok_or_else(|| bad("list size overflow"))?;
+        let list_end = off.checked_add(list_bytes).ok_or_else(|| bad("list out of bounds"))?;
+        if list_end > seg_len {
+            return Err(bad("list out of bounds"));
+        }
         let mut out = Vec::with_capacity(count.min(1024));
         for i in 0..count {
             let eslot = off + i * 8;
@@ -481,7 +529,9 @@ impl<'a> StructR<'a> {
                 return Err(bad("expected text"));
             }
             let n = (p2 >> 35) as usize;
-            let b = self.m.segs[s2].get(o2..o2 + n).ok_or_else(|| bad("text out of bounds"))?;
+            let s2_bytes = self.m.segs.get(s2).ok_or_else(|| bad("bad segment id"))?;
+            let end = o2.checked_add(n).ok_or_else(|| bad("text out of bounds"))?;
+            let b = s2_bytes.get(o2..end).ok_or_else(|| bad("text out of bounds"))?;
             let b = b.strip_suffix(&[0]).unwrap_or(b);
             out.push(String::from_utf8_lossy(b).into_owned());
         }
@@ -563,5 +613,71 @@ mod tests {
         let m = Message::from_bytes(&buf).unwrap();
         let r = m.root().unwrap().unwrap();
         assert_eq!(r.u64(0), 42);
+    }
+
+    fn single_seg_msg(words: &[u64]) -> Message {
+        let mut buf = Vec::with_capacity(8 + words.len() * 8);
+        buf.extend_from_slice(&0u32.to_le_bytes()); // 1 segment
+        buf.extend_from_slice(&(words.len() as u32).to_le_bytes());
+        for w in words {
+            buf.extend_from_slice(&w.to_le_bytes());
+        }
+        Message::from_bytes(&buf).unwrap()
+    }
+
+    #[test]
+    fn malformed_double_far_bad_segment_returns_err() {
+        // Root struct: 0 data words, 1 pointer word at word 1.
+        // Pointer 0 (word 1): double-far pointer (kind=2, double=1 -> 6) to landing pad at word 2 of seg 0.
+        // Landing pad (word 2): single-far pointer to segment 7 (out of bounds), offset 0.
+        // Tag (word 3): byte list pointer (kind=1, elem_size=2, count=4).
+        let root_ptr: u64 = (0u64 << 2) | (0u64 << 32) | (1u64 << 48);
+        let double_far: u64 = 2 | 4 | (2u64 << 3) | (0u64 << 32);
+        let far_bad_seg: u64 = 2 | (0u64 << 3) | (7u64 << 32);
+        let byte_list_tag: u64 = 1 | (2u64 << 32) | (4u64 << 35);
+        let m = single_seg_msg(&[root_ptr, double_far, far_bad_seg, byte_list_tag]);
+        let r = m.root().unwrap().unwrap();
+        assert!(r.text(0).is_err());
+        assert!(r.data(0).is_err());
+
+        // Same with composite struct list tag and pointer list tag
+        let comp_list_tag: u64 = 1 | (7u64 << 32) | (1u64 << 35);
+        let m2 = single_seg_msg(&[root_ptr, double_far, far_bad_seg, comp_list_tag]);
+        assert!(m2.root().unwrap().unwrap().struct_list(0).is_err());
+
+        let ptr_list_tag: u64 = 1 | (6u64 << 32) | (1u64 << 35);
+        let m3 = single_seg_msg(&[root_ptr, double_far, far_bad_seg, ptr_list_tag]);
+        assert!(m3.root().unwrap().unwrap().text_list(0).is_err());
+    }
+
+    #[test]
+    fn malformed_struct_list_negative_and_huge_counts_return_err() {
+        // Root struct: 0 data words, 1 pointer word (word 1).
+        // Pointer 0 (word 1): composite list at offset 0 (word 2), words = 0.
+        let root_ptr: u64 = (0u64 << 2) | (0u64 << 32) | (1u64 << 48);
+        let list_ptr: u64 = 1 | (0u64 << 2) | (7u64 << 32) | (0u64 << 35);
+
+        // Negative count (-1 encoded in signed 30-bit offset field) with stride 0 (dw=0, pw=0).
+        let neg_tag: u64 = ((-1i32 as u32) << 2) as u64;
+        let m_neg = single_seg_msg(&[root_ptr, list_ptr, neg_tag]);
+        assert!(m_neg.root().unwrap().unwrap().struct_list(0).is_err());
+
+        // Huge positive count (0x1fff_ffff) with stride 0 (dw=0, pw=0) -> previously OOM/capacity overflow.
+        let huge_tag: u64 = (0x1fff_ffffu64) << 2;
+        let m_huge = single_seg_msg(&[root_ptr, list_ptr, huge_tag]);
+        assert!(m_huge.root().unwrap().unwrap().struct_list(0).is_err());
+
+        // Overflow / out-of-bounds count * stride.
+        let oob_tag: u64 = (1000u64 << 2) | (0xffffu64 << 32) | (0xffffu64 << 48);
+        let m_oob = single_seg_msg(&[root_ptr, list_ptr, oob_tag]);
+        assert!(m_oob.root().unwrap().unwrap().struct_list(0).is_err());
+    }
+
+    #[test]
+    fn malformed_text_list_huge_count_returns_err() {
+        let root_ptr: u64 = (0u64 << 2) | (0u64 << 32) | (1u64 << 48);
+        let huge_ptr_list: u64 = 1 | (0u64 << 2) | (6u64 << 32) | (0x0fff_ffffu64 << 35);
+        let m = single_seg_msg(&[root_ptr, huge_ptr_list]);
+        assert!(m.root().unwrap().unwrap().text_list(0).is_err());
     }
 }

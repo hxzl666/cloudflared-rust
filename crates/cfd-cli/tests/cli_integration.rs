@@ -43,3 +43,52 @@ fn cli_invalid_protocol_and_missing_creds() {
     let err = String::from_utf8_lossy(&out.stderr);
     assert!(err.contains("credentials") || err.contains("--token"), "got: {err}");
 }
+
+#[cfg(unix)]
+#[test]
+fn cli_sigterm_graceful_shutdown_during_stalled_edge() {
+    use std::net::TcpListener;
+    use std::process::Stdio;
+    use std::time::{Duration, Instant};
+
+    // Accept TCP and stall forever (simulating an edge mid-TLS/H2 handshake).
+    let listener = TcpListener::bind("127.0.0.1:0").unwrap();
+    let addr = listener.local_addr().unwrap();
+    let _accept_thread = std::thread::spawn(move || {
+        let _keep = listener.accept().ok();
+        std::thread::sleep(Duration::from_secs(5));
+    });
+
+    // Valid 32-byte secret token.
+    let tok = "eyJhIjoiYWNjdCIsInMiOiJCb2NIQndjSEJ3Y0hCd2NIQndjSEJ3Y0hCd2NIQndjSEJ3Y0hCd2NIQndjPSIsInQiOiIxYjRhYjBiMS0wZjVjLTRiN2UtOWEzZS0wYzRkMmY2YjdhMTEifQ==";
+    let mut child = bin()
+        .args(["tunnel", "run", "--token", tok, "--protocol", "http2", "--ha-connections", "1", "--edge", &addr.to_string()])
+        .stdout(Stdio::null())
+        .stderr(Stdio::piped())
+        .spawn()
+        .unwrap();
+
+    // Give the process time to connect and stall on TLS handshake.
+    std::thread::sleep(Duration::from_millis(250));
+
+    let t0 = Instant::now();
+    let status = Command::new("kill").args(["-TERM", &child.id().to_string()]).status().unwrap();
+    assert!(status.success());
+
+    let deadline = Instant::now() + Duration::from_secs(2);
+    let exit = loop {
+        if let Some(st) = child.try_wait().unwrap() {
+            break Some(st);
+        }
+        if Instant::now() >= deadline {
+            let _ = child.kill();
+            let _ = child.wait();
+            break None;
+        }
+        std::thread::sleep(Duration::from_millis(20));
+    };
+    let elapsed = t0.elapsed();
+    let st = exit.expect("cloudflared-rust did not exit on SIGTERM within 2s");
+    assert!(st.success(), "expected exit 0 on SIGTERM, got {st:?}");
+    assert!(elapsed < Duration::from_secs(1), "SIGTERM shutdown took {elapsed:?}, expected < 1s");
+}

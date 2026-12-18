@@ -106,7 +106,10 @@ pub fn origin_response(status: u16, headers: &[(String, Vec<u8>)]) -> Response<(
             user.push((canonical_name(k), v.clone()));
         }
     }
-    let status = if status == 101 { 200 } else { status };
+    let status = match status {
+        101 => http::StatusCode::OK,
+        code => http::StatusCode::from_u16(code).unwrap_or(http::StatusCode::BAD_GATEWAY),
+    };
     let mut b = Response::builder().status(status);
     for (k, v) in native {
         if let Ok(v) = http::HeaderValue::from_bytes(&v) {
@@ -115,7 +118,7 @@ pub fn origin_response(status: u16, headers: &[(String, Vec<u8>)]) -> Response<(
     }
     b = b.header(RESP_USER_HEADERS, serialize_headers(&user));
     b = b.header(RESP_META_HEADER, META_ORIGIN);
-    b.body(()).expect("valid response")
+    b.body(()).unwrap_or_else(|_| cloudflared_error_response())
 }
 
 pub fn cloudflared_error_response() -> Response<()> {
@@ -139,26 +142,44 @@ async fn send_all(ss: &mut h2::SendStream<Bytes>, mut data: Bytes) -> Result<(),
 
 pub async fn serve(addr: SocketAddr, ctx: ConnCtx) -> Result<(), ConnError> {
     let ctx = Arc::new(ctx);
+    let mut sd = ctx.shutdown.clone();
     let v6 = addr.is_ipv6();
-    let tcp = dial_tcp(&addr.ip().to_string(), addr.port(), Duration::from_secs(15), Duration::from_secs(15))
-        .await
-        .map_err(|e| ConnError::Dial { msg: e.to_string(), ipv6: v6 })?;
+    let ip_str = addr.ip().to_string();
+    let tcp = tokio::select! {
+        biased;
+        _ = sd.wait_for(|v| *v) => return Ok(()),
+        r = dial_tcp(&ip_str, addr.port(), Duration::from_secs(15), Duration::from_secs(15)) => {
+            r.map_err(|e| ConnError::Dial { msg: e.to_string(), ipv6: v6 })?
+        }
+    };
     let local_ip = tcp.local_addr().ok().map(|a| a.ip());
     let roots = tlscfg::edge_roots(ctx.tls_roots_pem.as_deref()).map_err(|e| ConnError::Dial { msg: e, ipv6: v6 })?;
     let connector = tokio_rustls::TlsConnector::from(tlscfg::h2_tls_config(roots));
     let name = rustls::pki_types::ServerName::try_from(H2_SNI).expect("static sni");
-    let tls = tokio::time::timeout(Duration::from_secs(15), connector.connect(name, tcp))
-        .await
-        .map_err(|_| ConnError::Dial { msg: "tls handshake timeout".into(), ipv6: v6 })?
-        .map_err(|e| ConnError::Dial { msg: format!("tls handshake: {e}"), ipv6: v6 })?;
+    let tls = tokio::select! {
+        biased;
+        _ = sd.wait_for(|v| *v) => return Ok(()),
+        r = tokio::time::timeout(Duration::from_secs(15), connector.connect(name, tcp)) => {
+            r.map_err(|_| ConnError::Dial { msg: "tls handshake timeout".into(), ipv6: v6 })?
+                .map_err(|e| ConnError::Dial { msg: format!("tls handshake: {e}"), ipv6: v6 })?
+        }
+    };
 
-    let mut conn = h2::server::Builder::new()
-        .max_concurrent_streams(u32::MAX)
-        .initial_window_size(1 << 20)
-        .initial_connection_window_size(4 << 20)
-        .handshake::<_, Bytes>(tls)
-        .await
-        .map_err(|e| ConnError::Closed(format!("h2 handshake: {e}")))?;
+    let mut conn = tokio::select! {
+        biased;
+        _ = sd.wait_for(|v| *v) => return Ok(()),
+        r = tokio::time::timeout(
+            Duration::from_secs(15),
+            h2::server::Builder::new()
+                .max_concurrent_streams(u32::MAX)
+                .initial_window_size(1 << 20)
+                .initial_connection_window_size(4 << 20)
+                .handshake::<_, Bytes>(tls),
+        ) => {
+            r.map_err(|_| ConnError::Closed("h2 handshake timeout".into()))?
+                .map_err(|e| ConnError::Closed(format!("h2 handshake: {e}")))?
+        }
+    };
 
     let (ctl_tx, mut ctl_rx) = mpsc::channel::<Result<(), ConnError>>(1);
     let mut control_started = false;
@@ -166,6 +187,11 @@ pub async fn serve(addr: SocketAddr, ctx: ConnCtx) -> Result<(), ConnError> {
     loop {
         tokio::select! {
             biased;
+            _ = async { let _ = sd.wait_for(|v| *v).await; }, if !control_started => {
+                conn.graceful_shutdown();
+                let _ = tokio::time::timeout(Duration::from_millis(100), async { while conn.accept().await.is_some() {} }).await;
+                return Ok(());
+            }
             res = ctl_rx.recv() => {
                 match res {
                     Some(Ok(())) => {
@@ -174,7 +200,7 @@ pub async fn serve(addr: SocketAddr, ctx: ConnCtx) -> Result<(), ConnError> {
                         let pump_conn = async { while conn.accept().await.is_some() {} };
                         tokio::select! { _ = drain => {}, _ = pump_conn => {} }
                         // give pending frames (GOAWAY, final DATA) a moment to flush
-                        let _ = tokio::time::timeout(Duration::from_millis(300), async { while conn.accept().await.is_some() {} }).await;
+                        let _ = tokio::time::timeout(Duration::from_millis(100), async { while conn.accept().await.is_some() {} }).await;
                         return Ok(());
                     }
                     Some(Err(e)) => return Err(e),
@@ -281,8 +307,6 @@ async fn handle_request(kind: StreamType, req: Request<h2::RecvStream>, mut resp
     if rk == ReqKind::Http && req.body().is_end_stream() && preq.body_mode == BodyMode::Chunked {
         preq.body_mode = BodyMode::None;
     }
-    let method_head = preq.method == "HEAD";
-    let _ = method_head;
     let rs = req.into_body();
     let (body, keep): (BoxRead, Option<h2::RecvStream>) = if rk == ReqKind::Http {
         (Box::new(H2Reader::new(rs)), None)
@@ -429,5 +453,16 @@ mod tests {
     fn canonical() {
         assert_eq!(canonical_name("content-type"), "Content-Type");
         assert_eq!(canonical_name("X-FOO-bar"), "X-Foo-Bar");
+    }
+
+    #[test]
+    fn origin_response_out_of_range_status_falls_back_to_502() {
+        for bad in [0u16, 1, 99, 1000, u16::MAX] {
+            let r = origin_response(bad, &[]);
+            assert_eq!(r.status(), 502, "expected 502 fallback for status {bad}");
+            assert_eq!(r.headers().get(RESP_META_HEADER).unwrap(), META_ORIGIN);
+        }
+        assert_eq!(origin_response(200, &[]).status(), 200);
+        assert_eq!(origin_response(101, &[]).status(), 200);
     }
 }

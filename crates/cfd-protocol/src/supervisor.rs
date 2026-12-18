@@ -132,7 +132,10 @@ pub async fn run(cfg: TunnelConfig, shutdown: watch::Receiver<bool>) -> Result<(
             if !cfg.region.is_empty() && !cfg.creds.endpoint.is_empty() {
                 return Err("region provided in both --region and the tunnel credentials/token; use only one".into());
             }
-            Edge::discover(&region, cfg.edge_ip).await
+            tokio::select! {
+                r = Edge::discover(&region, cfg.edge_ip) => r,
+                _ = sd.wait_for(|v| *v) => return Ok(()),
+            }
         };
         match attempt {
             Ok(e) => break e,

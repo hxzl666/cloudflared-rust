@@ -38,8 +38,11 @@ struct TokenCreds {
 }
 
 pub fn parse_uuid(s: &str) -> Result<[u8; 16], String> {
+    if !s.is_ascii() || s.len() > 36 {
+        return Err(format!("invalid tunnel ID {s:?}"));
+    }
     let hex: String = s.chars().filter(|c| *c != '-').collect();
-    if hex.len() != 32 || s.len() > 36 {
+    if hex.len() != 32 {
         return Err(format!("invalid tunnel ID {s:?}"));
     }
     let mut out = [0u8; 16];
@@ -64,6 +67,9 @@ fn build(account_tag: String, secret_b64: &str, tunnel_id: &str, endpoint: Strin
         .map_err(|e| format!("invalid tunnel secret: {e}"))?;
     if secret.is_empty() {
         return Err("tunnel secret is empty".into());
+    }
+    if secret.len() < 32 {
+        return Err("tunnel secret must be at least 32 bytes".into());
     }
     let id = parse_uuid(tunnel_id.trim())?;
     Ok(Credentials {
@@ -126,5 +132,25 @@ mod tests {
         assert!(Credentials::from_token(&STANDARD.encode("{}")).is_err());
         assert!(Credentials::from_json("{").is_err());
         assert!(parse_uuid("zz").is_err());
+    }
+
+    #[test]
+    fn parse_uuid_multibyte_does_not_panic() {
+        // 29 ASCII bytes + 2-byte 'é' + 1 ASCII byte = 32 bytes total (previously panicked slicing UTF-8).
+        let s = format!("{}éa", "a".repeat(29));
+        assert_eq!(s.len(), 32);
+        assert!(parse_uuid(&s).is_err());
+        // Multibyte in credentials JSON / token also returns Err cleanly.
+        let secret = STANDARD.encode([7u8; 32]);
+        let json = format!(r#"{{"AccountTag":"acct","TunnelSecret":"{secret}","TunnelID":"{s}"}}"#);
+        assert!(Credentials::from_json(&json).is_err());
+    }
+
+    #[test]
+    fn short_tunnel_secret_rejected() {
+        let short = STANDARD.encode([7u8; 16]);
+        let file = format!(r#"{{"AccountTag":"acct","TunnelSecret":"{short}","TunnelID":"{ID}"}}"#);
+        let err = Credentials::from_json(&file).unwrap_err();
+        assert!(err.contains("32 bytes"), "got: {err}");
     }
 }
