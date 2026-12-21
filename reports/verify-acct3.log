@@ -1,0 +1,34 @@
+Test grep printed nothing; rerun.
+Meanwhile, CLI checks.
+Meanwhile, code review.
+/tmp is full (512M tmpfs). Use a target dir under my brain scratch instead.
+root agent idle; waiting for 3 background task(s) to finish
+Prepare repro crate while waiting.
+Waiting for the builds.
+Ending turn to wait for notifications.
+Still building; I'll wait for completion notification.
+Tests: 6+3+14+23+4+9 = 59 pass. Waiting for the repro.
+Waiting for it to finish.
+Still compiling (different feature set). Wait.
+Waiting.
+**Verdict: FAIL.** There are 0 P0, 2 P1 and 6 P2 findings, so the gate (P0=0 and P1=0) is not met. The full report is in [VERIFY.md](file:///home/hatch/workspace/cloudflared-rust/reports/VERIFY.md).
+
+- **Tests:** I reran `cargo test --workspace` and all 59 pass, matching BUILD.md.
+- **Package:** The tarball hash and the inner `SHA256SUMS` match. The musl builds are static, and every binary is 4–5 MB. Both amd64 binaries print `cloudflared version 0.1.0 ...`. I did not run the arm64 binaries.
+- **CLI parity:** On 10 `ingress validate` configs, all but one give the same pass/fail and exit code as official. The exception is `hello_world`, which official accepts and ours rejects (out of scope per the spec). Error wording differs in a few cases. Bad tokens and missing credentials give clear errors.
+- **Security:** Edge TLS always verifies certificates, and I found no token logging. The only certificate-skipping verifier is used for an origin when the rule sets `noTLSVerify`, which defaults to off.
+
+**P1 findings.** Both can abort the whole process, because the release profile sets `panic = "abort"`. I reproduced both with a small test crate.
+1. **Origin status out of range** (`cfd-protocol/src/h2t.rs:118`): an origin status below 100, such as 0, panics through `.expect` in the HTTP/2 response builder. I did not test that a real origin response can actually produce status 0.
+2. **Cap'n Proto reader** (`cfd-rpc/src/capnp.rs:425`, `:457`, `:484`): a malformed message from the edge can crash it in two ways. A double-far pointer with a bad segment id indexes out of bounds. A negative list count causes "capacity overflow".
+
+The P2 items include one more panic, in `creds.rs:47`: a multibyte character in the tunnel ID crashes instead of returning an error.
+
+**Not verified:**
+- **RSS:** I could not measure it. This VM can't resolve `api.trycloudflare.com` or reach UDP 7844. The only figure is the coordinator's Sydney reading of 4756 kB.
+- **HTTP end-to-end:** still unproven. The mock QUIC end-to-end test skips here because loopback UDP gets EPERM, so the 59 passing tests don't show real-edge HTTP works.
+
+`/tmp` here is a 512 MB tmpfs and fills up. My first build there failed with a linker bus error, so I built under my scratch directory instead. I didn't touch production tunnels, serv00 or the Sydney processes.
+That timer was left over from earlier. Both tasks it refers to (task-64 and task-75) finished long ago, and I've already reported their results.
+
+The verification is complete. The verdict is **FAIL**: 0 P0, 2 P1 and 6 P2 findings. Details are in [VERIFY.md](file:///home/hatch/workspace/cloudflared-rust/reports/VERIFY.md).
