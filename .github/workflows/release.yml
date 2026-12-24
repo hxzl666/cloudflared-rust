@@ -1,0 +1,116 @@
+name: Release
+
+on:
+  push:
+    tags:
+      - "v*"
+  workflow_dispatch:
+
+permissions:
+  contents: write
+
+jobs:
+  build:
+    name: build-${{ matrix.target }}
+    runs-on: ${{ matrix.os }}
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - target: x86_64-unknown-linux-musl
+            os: ubuntu-latest
+            cross: true
+          - target: aarch64-unknown-linux-musl
+            os: ubuntu-latest
+            cross: true
+          - target: armv7-unknown-linux-musleabihf
+            os: ubuntu-latest
+            cross: true
+          - target: arm-unknown-linux-musleabi
+            os: ubuntu-latest
+            cross: true
+          - target: x86_64-unknown-linux-gnu
+            os: ubuntu-latest
+            cross: true
+          - target: x86_64-pc-windows-msvc
+            os: windows-latest
+            cross: false
+          # Both darwin targets build in one macOS job (a second macOS
+          # job gets cancelled in the arm64 runner queue).
+          - target: x86_64-apple-darwin
+            os: macos-14
+            cross: false
+    steps:
+      - uses: actions/checkout@v4
+      - uses: dtolnay/rust-toolchain@stable
+        with:
+          targets: ${{ matrix.target }}
+      - name: Install cross
+        if: matrix.cross
+        uses: taiki-e/install-action@cross
+      - name: Build (cross)
+        if: matrix.cross
+        run: cross build --release --locked -p cfd-cli --target ${{ matrix.target }}
+      - name: Build (native)
+        if: ${{ !matrix.cross }}
+        shell: bash
+        run: |
+          set -euo pipefail
+          if [[ "${{ matrix.target }}" == *"apple-darwin"* ]]; then
+            rustup target add aarch64-apple-darwin
+            cargo build --release --locked -p cfd-cli --target x86_64-apple-darwin
+            cargo build --release --locked -p cfd-cli --target aarch64-apple-darwin
+          else
+            cargo build --release --locked -p cfd-cli --target ${{ matrix.target }}
+          fi
+      - name: Package
+        shell: bash
+        run: |
+          set -euo pipefail
+          BIN="cloudflared-rust"
+          TARGETS="${{ matrix.target }}"
+          if [[ "$TARGETS" == *"apple-darwin"* ]]; then
+            TARGETS="x86_64-apple-darwin aarch64-apple-darwin"
+          fi
+          mkdir -p dist
+          for T in $TARGETS; do
+            EXT=""
+            if [[ "$T" == *"windows"* ]]; then EXT=".exe"; fi
+            SRC="target/${T}/release/${BIN}${EXT}"
+            NAME="cloudflared-rust-${GITHUB_REF_NAME}-${T}"
+            rm -rf staging && mkdir -p staging
+            cp "$SRC" "staging/${BIN}${EXT}"
+            cp README.md LICENSE staging/ 2>/dev/null || true
+            if [[ "$T" == *"windows"* ]]; then
+              (cd staging && 7z a "../dist/${NAME}.zip" . >/dev/null)
+            else
+              tar -czf "dist/${NAME}.tar.gz" -C staging .
+            fi
+          done
+          ls -la dist
+      - uses: actions/upload-artifact@v4
+        with:
+          name: cloudflared-rust-${{ matrix.target }}
+          path: dist/*
+          if-no-files-found: error
+
+  release:
+    name: publish-release
+    needs: build
+    runs-on: ubuntu-latest
+    if: ${{ !cancelled() && startsWith(github.ref, 'refs/tags/') }}
+    steps:
+      - uses: actions/download-artifact@v4
+        with:
+          path: artifacts
+          merge-multiple: true
+      - name: Checksums
+        run: |
+          cd artifacts
+          sha256sum * > SHA256SUMS.txt
+          cat SHA256SUMS.txt
+      - uses: softprops/action-gh-release@v2
+        with:
+          files: artifacts/*
+          generate_release_notes: true
+          fail_on_unmatched_files: true
