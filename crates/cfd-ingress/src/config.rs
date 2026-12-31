@@ -209,10 +209,10 @@ pub enum EdgeList {
 const KNOWN_TOP_LEVEL: &[&str] = &[
     "tunnel", "credentials-file", "ingress", "protocol", "loglevel", "ha-connections", "originRequest", "url", "token",
     "token-file", "region", "edge-ip-version", "grace-period", "retries", "metrics", "cacert", "edge", "warp-routing", "autoupdate-freq",
-    "logfile", "log-directory", "transport-loglevel", "no-autoupdate", "autoupdate-freq", "origincert", "pidfile",
+    "logfile", "log-directory", "transport-loglevel", "no-autoupdate", "origincert", "pidfile",
     "max-edge-addr-retries", "quick-service", "label", "tag", "management-diagnostics", "post-quantum", "name",
     "hostname", "no-tls-verify", "http-host-header", "proxy-dns", "edge-bind-address", "features", "rpc-timeout",
-    "write-stream-timeout", "dial-edge-timeout", "api-url", "trace-output", "is-autoupdated", "overwrite-dns", "hostname", "no-tls-verify", "http-host-header", "name",
+    "write-stream-timeout", "dial-edge-timeout", "api-url", "trace-output", "is-autoupdated", "overwrite-dns",
 ];
 
 /// Known upstream keys this build does not implement: setting them must fail
@@ -234,7 +234,21 @@ pub fn unsupported_keys(raw: &serde_yaml_ng::Value) -> Vec<String> {
     out
 }
 
+fn check_lenient_raw(raw: &serde_yaml_ng::Value) -> Result<(), String> {
+    if !raw.is_null() && raw.as_mapping().is_none() {
+        return Err("config root must be a mapping".into());
+    }
+    let unsupported = unsupported_keys(raw);
+    if !unsupported.is_empty() {
+        return Err(unsupported.join("; "));
+    }
+    Ok(())
+}
+
 fn validate_raw(raw: &serde_yaml_ng::Value) -> Result<(), String> {
+    if !raw.is_null() && raw.as_mapping().is_none() {
+        return Err("config root must be a mapping".into());
+    }
     let unknown = unknown_keys(raw);
     if !unknown.is_empty() {
         return Err(unknown.join("; "));
@@ -299,14 +313,20 @@ impl Config {
     /// Lenient parse for `ingress validate`: unknown keys are warnings there
     /// (upstream behaviour); unsupported known fields still fail in validate_raw
     /// via from_yaml. This variant skips strict validation entirely.
+    /// Lenient = unknown keys tolerated (validate-command warnings), but
+    /// unsupported keys and non-mapping roots still fail loudly.
     pub fn from_yaml_lenient(text: &str) -> Result<Config, String> {
         if text.trim().is_empty() {
             return Ok(Config::default());
         }
+        let raw: serde_yaml_ng::Value = serde_yaml_ng::from_str(text).map_err(|e| e.to_string())?;
+        check_lenient_raw(&raw)?;
         serde_yaml_ng::from_str::<Option<Config>>(text).map(|c| c.unwrap_or_default()).map_err(|e| e.to_string())
     }
 
     pub fn from_json_lenient(text: &str) -> Result<Config, String> {
+        let raw: serde_yaml_ng::Value = serde_json::from_str(text).map_err(|e| e.to_string())?;
+        check_lenient_raw(&raw)?;
         serde_json::from_str::<Option<Config>>(text).map(|c| c.unwrap_or_default()).map_err(|e| e.to_string())
     }
 
