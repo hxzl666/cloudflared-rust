@@ -100,6 +100,10 @@ pub async fn read_response_head<R: AsyncRead + Unpin>(r: &mut R) -> io::Result<R
                         return Err(io::Error::new(io::ErrorKind::InvalidData, "invalid origin response header"));
                     }
                 }
+                // Response framing must be unambiguous too: unsupported or
+                // conflicting Transfer-Encoding/Content-Length is rejected.
+                strict_body_mode(&hs, false)
+                    .map_err(|e| io::Error::new(io::ErrorKind::InvalidData, e.to_string()))?;
                 let _ = buf.split_to(n);
                 if (100..200).contains(&status) && status != 101 {
                     continue;
