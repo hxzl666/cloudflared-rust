@@ -134,17 +134,20 @@ impl Router {
             Service::Unix { path } => {
                 #[cfg(not(unix))]
                 {
-                    return Outcome::Error(format!("unix:{path} origin is not supported on this platform"));
+                    let _ = (&req, &body);
+                    Outcome::Error(format!("unix:{path} origin is not supported on this platform"))
                 }
                 #[cfg(unix)]
-                let stream = tokio::time::timeout(rule.origin.connect_timeout, tokio::net::UnixStream::connect(path)).await;
-                match stream {
-                    Ok(Ok(unix)) => match forward_http_stream(rule, Box::new(unix), req, body, "localhost".to_string()).await {
-                        Ok(o) => o,
-                        Err(e) => Outcome::Error(format!("Unable to reach the origin service unix:{path}: {e}")),
-                    },
-                    Ok(Err(e)) => Outcome::Error(format!("Unable to reach the origin service unix:{path}: {e}")),
-                    Err(_) => Outcome::Error(format!("Unable to reach the origin service unix:{path}: dial timeout")),
+                {
+                    let stream = tokio::time::timeout(rule.origin.connect_timeout, tokio::net::UnixStream::connect(path)).await;
+                    match stream {
+                        Ok(Ok(unix)) => match forward_http_stream(rule, Box::new(unix), req, body, "localhost".to_string()).await {
+                            Ok(o) => o,
+                            Err(e) => Outcome::Error(format!("Unable to reach the origin service unix:{path}: {e}")),
+                        },
+                        Ok(Err(e)) => Outcome::Error(format!("Unable to reach the origin service unix:{path}: {e}")),
+                        Err(_) => Outcome::Error(format!("Unable to reach the origin service unix:{path}: dial timeout")),
+                    }
                 }
             }
             Service::Http { tls, host, port } => match forward_http(rule, *tls, host, *port, req, body).await {

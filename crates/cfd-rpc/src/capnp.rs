@@ -157,16 +157,16 @@ impl Builder {
         match self.buf.get_mut(s.data + byte) { Some(d) => *d = v, None => self.failed = true }
     }
     pub fn set_u16(&mut self, s: StructPtr, byte: usize, v: u16) {
-        if byte + 2 > s.dw as usize * 8 { self.failed = true; return; }
-        match self.buf.get_mut(s.data + byte..s.data + byte + 2) { Some(d) => d.copy_from_slice(&v.to_le_bytes()), None => self.failed = true }
+        if byte.checked_add(2).is_none_or(|e| e > s.dw as usize * 8) { self.failed = true; return; }
+        match s.data.checked_add(byte).and_then(|a| a.checked_add(2).map(|e| (a, e))).and_then(|(a, e)| self.buf.get_mut(a..e)) { Some(d) => d.copy_from_slice(&v.to_le_bytes()), None => self.failed = true }
     }
     pub fn set_u32(&mut self, s: StructPtr, byte: usize, v: u32) {
-        if byte + 4 > s.dw as usize * 8 { self.failed = true; return; }
-        match self.buf.get_mut(s.data + byte..s.data + byte + 4) { Some(d) => d.copy_from_slice(&v.to_le_bytes()), None => self.failed = true }
+        if byte.checked_add(4).is_none_or(|e| e > s.dw as usize * 8) { self.failed = true; return; }
+        match s.data.checked_add(byte).and_then(|a| a.checked_add(4).map(|e| (a, e))).and_then(|(a, e)| self.buf.get_mut(a..e)) { Some(d) => d.copy_from_slice(&v.to_le_bytes()), None => self.failed = true }
     }
     pub fn set_u64(&mut self, s: StructPtr, byte: usize, v: u64) {
-        if byte + 8 > s.dw as usize * 8 { self.failed = true; return; }
-        match self.buf.get_mut(s.data + byte..s.data + byte + 8) { Some(d) => d.copy_from_slice(&v.to_le_bytes()), None => self.failed = true }
+        if byte.checked_add(8).is_none_or(|e| e > s.dw as usize * 8) { self.failed = true; return; }
+        match s.data.checked_add(byte).and_then(|a| a.checked_add(8).map(|e| (a, e))).and_then(|(a, e)| self.buf.get_mut(a..e)) { Some(d) => d.copy_from_slice(&v.to_le_bytes()), None => self.failed = true }
     }
     pub fn set_bit(&mut self, s: StructPtr, bit: usize, v: bool) {
         let byte = bit / 8;
@@ -207,6 +207,9 @@ impl Builder {
 
     /// List(Text)
     pub fn set_text_list<S: AsRef<str>>(&mut self, s: StructPtr, idx: usize, items: &[S]) {
+        if items.len() >= (1 << 29) {
+            self.failed = true;
+        }
         let slot = self.slot(s, idx);
         let off = self.alloc(items.len());
         let v = ((self.rel(slot, off) as u64) << 2) | 1 | (6u64 << 32) | ((items.len() as u64) << 35);
@@ -219,6 +222,9 @@ impl Builder {
     /// Composite list of structs.
     pub fn init_struct_list(&mut self, s: StructPtr, idx: usize, count: usize, dw: u16, pw: u16) -> ListPtr {
         let slot = self.slot(s, idx);
+        if count >= (1 << 29) {
+            self.failed = true;
+        }
         let words = match count.checked_mul(dw as usize + pw as usize) {
             Some(w) => w,
             None => { self.failed = true; 0 }
