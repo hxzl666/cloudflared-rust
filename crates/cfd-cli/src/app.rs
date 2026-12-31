@@ -44,6 +44,10 @@ pub fn main_entry() -> i32 {
         Command::TunnelIngressValidate { json } => {
             validate::run_validate(parsed.opts.config.as_deref(), json.as_deref())
         }
+        Command::Update => {
+            eprintln!("update is not supported in cloudflared-rust: this build has no auto-updater; install a new release manually");
+            1
+        }
         Command::TunnelQuick => run_async(run_quick(parsed.opts)),
         Command::TunnelRun { tunnel } => run_async(run_named(parsed.opts, tunnel)),
     }

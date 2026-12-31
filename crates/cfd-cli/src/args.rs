@@ -14,6 +14,7 @@ pub enum Command {
     TunnelQuick,
     TunnelRun { tunnel: Option<String> },
     TunnelIngressValidate { json: Option<String> },
+    Update,
 }
 
 #[derive(Debug, Clone, Default)]
@@ -78,6 +79,11 @@ pub fn parse_args<I: IntoIterator<Item = String>>(args: I) -> Result<Parsed, Str
             }
             "-v" | "-V" | "--version" => {
                 want_ver = true;
+                i += 1;
+                continue;
+            }
+            "--no-autoupdate" => {
+                // Compatibility no-op: this build has no auto-updater (upstream flag).
                 i += 1;
                 continue;
             }
@@ -180,6 +186,7 @@ pub fn parse_args<I: IntoIterator<Item = String>>(args: I) -> Result<Parsed, Str
     let cmd = match pos.as_slice() {
         [] => Command::Help,
         ["version"] => Command::Version { short: short_ver },
+        ["update", ..] => Command::Update,
         ["help", ..] => Command::Help,
         ["tunnel"] => Command::TunnelQuick,
         ["tunnel", "run"] => Command::TunnelRun { tunnel: None },
@@ -211,7 +218,7 @@ COMMANDS:\n\
     tunnel [--url URL]              Start a quick tunnel (trycloudflare.com)\n\
     tunnel run [TUNNEL]             Run a named tunnel (--token, --token-file, or config.yml)\n\
     tunnel ingress validate         Validate ingress rules from config.yml, --json, or stdin\n\
-    version [--short]               Print the version\n\
+    version [--short]               Print the version\n    update                          Not supported in cloudflared-rust (no auto-updater)\n\
 \n\
 OPTIONS:\n\
     --config PATH                   YAML config file path\n\
@@ -230,7 +237,7 @@ OPTIONS:\n\
     --cacert PATH                   Custom root CA PEM file for edge TLS\n\
     --edge ADDR                     Explicit edge address override (repeatable)\n\
     --metrics ADDR                  Optional HTTP /metrics and /ready listen address\n\
-    -v, -V, --version               Print the version\n\
+    --no-autoupdate                 Accepted for compatibility (no auto-updater)\n    -v, -V, --version               Print the version\n\
     -h, --help                      Show help\n"
 }
 
@@ -248,6 +255,13 @@ mod tests {
         assert_eq!(parse_args(s(&["-v"])).unwrap().cmd, Command::Version { short: false });
         assert_eq!(parse_args(s(&["version", "--short"])).unwrap().cmd, Command::Version { short: true });
         assert_eq!(parse_args(s(&["version", "-s"])).unwrap().cmd, Command::Version { short: true });
+    }
+
+    #[test]
+    fn parse_no_autoupdate_and_update() {
+        assert_eq!(parse_args(s(&["--no-autoupdate", "tunnel", "run"])).unwrap().cmd, Command::TunnelRun { tunnel: None });
+        assert_eq!(parse_args(s(&["tunnel", "run", "--no-autoupdate"])).unwrap().cmd, Command::TunnelRun { tunnel: None });
+        assert_eq!(parse_args(s(&["update"])).unwrap().cmd, Command::Update);
     }
 
     #[test]
