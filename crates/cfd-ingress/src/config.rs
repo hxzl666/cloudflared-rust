@@ -270,6 +270,20 @@ impl Config {
         serde_yaml_ng::from_value::<Option<Config>>(raw).map(|c| c.unwrap_or_default()).map_err(|e| e.to_string())
     }
 
+    /// Lenient parse for `ingress validate`: unknown keys are warnings there
+    /// (upstream behaviour); unsupported known fields still fail in validate_raw
+    /// via from_yaml. This variant skips strict validation entirely.
+    pub fn from_yaml_lenient(text: &str) -> Result<Config, String> {
+        if text.trim().is_empty() {
+            return Ok(Config::default());
+        }
+        serde_yaml_ng::from_str::<Option<Config>>(text).map(|c| c.unwrap_or_default()).map_err(|e| e.to_string())
+    }
+
+    pub fn from_json_lenient(text: &str) -> Result<Config, String> {
+        serde_json::from_str::<Option<Config>>(text).map(|c| c.unwrap_or_default()).map_err(|e| e.to_string())
+    }
+
     pub fn from_json(text: &str) -> Result<Config, String> {
         let raw: serde_yaml_ng::Value = serde_json::from_str(text).map_err(|e| e.to_string())?;
         validate_raw(&raw)?;

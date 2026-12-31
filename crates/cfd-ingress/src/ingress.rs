@@ -286,7 +286,6 @@ mod tests {
     }
 
     #[test]
-    #[test]
     fn unknown_scheme_rejected() {
         assert!(parse("ingress:\n  - service: ftp://127.0.0.1:21\n").is_err());
         assert!(parse("ingress:\n  - service: unix:/tmp/x.sock\n").is_err());

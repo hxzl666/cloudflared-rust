@@ -33,7 +33,7 @@ pub fn find_default_config() -> Option<PathBuf> {
 pub fn validate_text(text: &str, is_json: bool) -> (Vec<String>, Result<(), String>) {
     let mut warnings = Vec::new();
     let conf = if is_json {
-        match Config::from_json(text) {
+        match Config::from_json_lenient(text) {
             Ok(c) => c,
             Err(e) => return (warnings, Err(e)),
         }
@@ -41,7 +41,7 @@ pub fn validate_text(text: &str, is_json: bool) -> (Vec<String>, Result<(), Stri
         if let Ok(raw) = serde_yaml_ng::from_str::<serde_yaml_ng::Value>(text) {
             warnings = config::unknown_keys(&raw);
         }
-        match Config::from_yaml(text) {
+        match Config::from_yaml_lenient(text) {
             Ok(c) => c,
             Err(e) => return (warnings, Err(e)),
         }
