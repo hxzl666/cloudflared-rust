@@ -334,7 +334,9 @@ fn convert_request(req: &Request<h2::RecvStream>, kind: ReqKind) -> Result<(Prox
         // Validate framing, then strip it: no body is forwarded for
         // WebSocket/TCP, so Content-Length must never leak to the origin.
         cfd_ingress::http1::strict_body_mode(&headers, false).map_err(|e| e.to_string())?;
-        headers.retain(|(k, _)| !k.eq_ignore_ascii_case("content-length"));
+        headers.retain(|(k, _)| {
+            !k.eq_ignore_ascii_case("content-length") && !k.eq_ignore_ascii_case("transfer-encoding")
+        });
     }
     let mut declared: Option<u64> = None;
     let body_mode = if kind != ReqKind::Http {

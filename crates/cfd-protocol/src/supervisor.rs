@@ -71,6 +71,7 @@ struct SelectorState {
     /// Single-flight recovery probe in progress: only that one connection
     /// tries QUIC, others stay on HTTP/2 until the probe succeeds.
     probing: bool,
+    probing_since: Option<std::time::Instant>,
 }
 
 struct Selector {
@@ -88,13 +89,20 @@ impl Selector {
         let cur = if mode == ProtocolMode::Http2 { Protocol::Http2 } else { Protocol::Quic };
         Selector {
             mode,
-            state: Mutex::new(SelectorState { current: cur, quic_ok_at: None, fallback_at: None, probing: false }),
+            state: Mutex::new(SelectorState { current: cur, quic_ok_at: None, fallback_at: None, probing: false, probing_since: None }),
             max_failures,
         }
     }
     fn current(&self) -> Protocol {
         let mut st = self.state.lock().unwrap();
         // Recovery probe: after a while on HTTP/2, let one connection try QUIC again.
+        // A probe lease expires so a cancelled probe connection cannot
+        // block QUIC recovery forever.
+        if st.probing && st.probing_since.is_some_and(|t| t.elapsed() >= Duration::from_secs(120)) {
+            st.probing = false;
+            st.probing_since = None;
+            st.fallback_at = Some(std::time::Instant::now());
+        }
         if self.mode == ProtocolMode::Auto && st.current == Protocol::Http2 && !st.probing {
             let probe_due = st
                 .fallback_at
@@ -102,6 +110,7 @@ impl Selector {
                 .unwrap_or(false);
             if probe_due {
                 st.probing = true;
+                st.probing_since = Some(std::time::Instant::now());
                 return Protocol::Quic;
             }
         }
@@ -111,6 +120,7 @@ impl Selector {
         let mut st = self.state.lock().unwrap();
         st.quic_ok_at = Some(std::time::Instant::now());
         st.probing = false;
+        st.probing_since = None;
         st.fallback_at = None;
         if self.mode == ProtocolMode::Auto {
             st.current = Protocol::Quic;
@@ -133,6 +143,7 @@ impl Selector {
         if failures >= self.max_failures || quic_broken || st.probing {
             let was_probing = st.probing;
             st.probing = false;
+            st.probing_since = None;
             if st.current == Protocol::Quic || was_probing {
                 st.current = Protocol::Http2;
                 st.fallback_at = Some(std::time::Instant::now());
@@ -369,7 +380,7 @@ async fn conn_loop(
             ConnError::QuicBroken(_) => {
                 failures += 1;
                 rotate = true;
-                if selector.maybe_fallback(failures, true) {
+                if proto == Protocol::Quic && selector.maybe_fallback(failures, true) {
                     log_warn!("QUIC appears to be blocked or broken; falling back to HTTP/2");
                     emit(&cfg.observer, Event::FallbackToHttp2);
                     backoff.reset();
