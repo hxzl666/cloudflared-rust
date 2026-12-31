@@ -1,7 +1,7 @@
 //! Configuration file model (`config.yml` subset) shared by the CLI and ingress compiler.
 
 use serde::de::{self, Deserializer};
-use serde::Deserialize;
+use serde::{Deserialize, Serialize};
 use std::time::Duration;
 
 /// Duration accepting Go-style strings (`"30s"`, `"1m30s"`) or numbers (seconds).
@@ -43,6 +43,12 @@ pub fn parse_go_duration(s: &str) -> Result<Duration, String> {
     Ok(Duration::from_secs_f64(total))
 }
 
+impl Serialize for Dur {
+    fn serialize<S: serde::Serializer>(&self, ser: S) -> Result<S::Ok, S::Error> {
+        ser.serialize_str(&format!("{}s", self.0.as_secs_f64()))
+    }
+}
+
 impl<'de> Deserialize<'de> for Dur {
     fn deserialize<D: Deserializer<'de>>(d: D) -> Result<Self, D::Error> {
         struct V;
@@ -68,32 +74,45 @@ impl<'de> Deserialize<'de> for Dur {
     }
 }
 
-#[derive(Debug, Clone, Default, Deserialize)]
+#[derive(Debug, Clone, Default, Deserialize, Serialize)]
 pub struct OriginRequestCfg {
+    #[serde(skip_serializing_if = "Option::is_none")]
     #[serde(rename = "connectTimeout")]
     pub connect_timeout: Option<Dur>,
+    #[serde(skip_serializing_if = "Option::is_none")]
     #[serde(rename = "tlsTimeout")]
     pub tls_timeout: Option<Dur>,
+    #[serde(skip_serializing_if = "Option::is_none")]
     #[serde(rename = "tcpKeepAlive")]
     pub tcp_keep_alive: Option<Dur>,
+    #[serde(skip_serializing_if = "Option::is_none")]
     #[serde(rename = "noHappyEyeballs")]
     pub no_happy_eyeballs: Option<bool>,
+    #[serde(skip_serializing_if = "Option::is_none")]
     #[serde(rename = "keepAliveConnections")]
     pub keep_alive_connections: Option<u32>,
+    #[serde(skip_serializing_if = "Option::is_none")]
     #[serde(rename = "keepAliveTimeout")]
     pub keep_alive_timeout: Option<Dur>,
+    #[serde(skip_serializing_if = "Option::is_none")]
     #[serde(rename = "httpHostHeader")]
     pub http_host_header: Option<String>,
+    #[serde(skip_serializing_if = "Option::is_none")]
     #[serde(rename = "originServerName")]
     pub origin_server_name: Option<String>,
+    #[serde(skip_serializing_if = "Option::is_none")]
     #[serde(rename = "matchSNItoHost")]
     pub match_sni_to_host: Option<bool>,
+    #[serde(skip_serializing_if = "Option::is_none")]
     #[serde(rename = "caPool")]
     pub ca_pool: Option<String>,
+    #[serde(skip_serializing_if = "Option::is_none")]
     #[serde(rename = "noTLSVerify")]
     pub no_tls_verify: Option<bool>,
+    #[serde(skip_serializing_if = "Option::is_none")]
     #[serde(rename = "disableChunkedEncoding")]
     pub disable_chunked_encoding: Option<bool>,
+    #[serde(skip_serializing_if = "Option::is_none")]
     #[serde(rename = "http2Origin")]
     pub http2_origin: Option<bool>,
 }
@@ -138,23 +157,28 @@ const RULE_KEYS: &[&str] = &["hostname", "path", "service", "originRequest"];
 #[derive(Debug, Clone, Default, Deserialize)]
 pub struct Config {
     pub tunnel: Option<String>,
+    #[serde(skip_serializing_if = "Option::is_none")]
     #[serde(rename = "credentials-file")]
     pub credentials_file: Option<String>,
     #[serde(default)]
     pub ingress: Vec<RuleCfg>,
     pub protocol: Option<String>,
     pub loglevel: Option<String>,
+    #[serde(skip_serializing_if = "Option::is_none")]
     #[serde(rename = "ha-connections")]
     pub ha_connections: Option<u32>,
     #[serde(default, rename = "originRequest")]
     pub origin_request: OriginRequestCfg,
     pub url: Option<String>,
     pub token: Option<String>,
+    #[serde(skip_serializing_if = "Option::is_none")]
     #[serde(rename = "token-file")]
     pub token_file: Option<String>,
     pub region: Option<String>,
+    #[serde(skip_serializing_if = "Option::is_none")]
     #[serde(rename = "edge-ip-version")]
     pub edge_ip_version: Option<String>,
+    #[serde(skip_serializing_if = "Option::is_none")]
     #[serde(rename = "grace-period")]
     pub grace_period: Option<Dur>,
     pub retries: Option<u32>,

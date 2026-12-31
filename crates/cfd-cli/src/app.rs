@@ -325,10 +325,22 @@ fn build_local_config_json(conf: &Config) -> Option<Vec<u8>> {
                 m.insert("path".into(), serde_json::Value::String(r.path.clone()));
             }
             m.insert("service".into(), serde_json::Value::String(r.service.clone()));
+            if let Ok(ov) = serde_json::to_value(&r.origin_request) {
+                if ov.as_object().is_some_and(|o| !o.is_empty()) {
+                    m.insert("originRequest".into(), ov);
+                }
+            }
             serde_json::Value::Object(m)
         })
         .collect();
-    serde_json::to_vec(&serde_json::json!({ "ingress": rules })).ok()
+    let mut top = serde_json::Map::new();
+    top.insert("ingress".into(), serde_json::Value::Array(rules));
+    if let Ok(ov) = serde_json::to_value(&conf.origin_request) {
+        if ov.as_object().is_some_and(|o| !o.is_empty()) {
+            top.insert("originRequest".into(), ov);
+        }
+    }
+    serde_json::to_vec(&serde_json::Value::Object(top)).ok()
 }
 
 async fn run_named(opts: Opts, tunnel_arg: Option<String>) -> Result<(), String> {
