@@ -43,7 +43,7 @@ pub fn strict_body_mode(headers: &[(String, Vec<u8>)], chunked_default: bool) ->
         {
             return Err(bad("invalid Transfer-Encoding"));
         }
-        if parts.last() == Some(&"chunked") {
+        if parts == ["chunked"] {
             return Ok(BodyMode::Chunked);
         }
         return Err(bad("unsupported Transfer-Encoding"));
@@ -381,7 +381,8 @@ mod tests {
         assert!(strict_body_mode(&h(&[("Content-Length", "5"), ("Content-Length", "6")]), false).is_err());
         assert_eq!(strict_body_mode(&h(&[("Content-Length", "5"), ("Content-Length", "5")]), false).unwrap(), BodyMode::Length(5));
         assert!(strict_body_mode(&h(&[("Content-Length", "5"), ("Transfer-Encoding", "chunked")]), false).is_err());
-        assert_eq!(strict_body_mode(&h(&[("Transfer-Encoding", "gzip, chunked")]), false).unwrap(), BodyMode::Chunked);
+        assert!(strict_body_mode(&h(&[("Transfer-Encoding", "gzip, chunked")]), false).is_err());
+        assert_eq!(strict_body_mode(&h(&[("Transfer-Encoding", "chunked")]), false).unwrap(), BodyMode::Chunked);
         assert!(strict_body_mode(&h(&[("Transfer-Encoding", "gzip")]), false).is_err());
     }
 

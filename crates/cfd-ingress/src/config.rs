@@ -204,7 +204,7 @@ pub enum EdgeList {
 /// Top-level keys that official cloudflared understands (flags are valid config keys).
 const KNOWN_TOP_LEVEL: &[&str] = &[
     "tunnel", "credentials-file", "ingress", "protocol", "loglevel", "ha-connections", "originRequest", "url", "token",
-    "token-file", "region", "edge-ip-version", "grace-period", "retries", "metrics", "cacert", "edge", "warp-routing",
+    "token-file", "region", "edge-ip-version", "grace-period", "retries", "metrics", "cacert", "edge", "warp-routing", "autoupdate-freq",
     "logfile", "log-directory", "transport-loglevel", "no-autoupdate", "autoupdate-freq", "origincert", "pidfile",
     "max-edge-addr-retries", "quick-service", "label", "tag", "management-diagnostics", "post-quantum", "name",
     "hostname", "no-tls-verify", "http-host-header", "proxy-dns", "edge-bind-address", "features", "rpc-timeout",
@@ -214,7 +214,7 @@ const KNOWN_TOP_LEVEL: &[&str] = &[
 /// Known upstream keys this build does not implement: setting them must fail
 /// loudly instead of being silently ignored (no fake parameters).
 const UNSUPPORTED_TOP_LEVEL: &[&str] = &[
-    "warp-routing", "logfile", "log-directory", "transport-loglevel", "origincert", "pidfile",
+    "warp-routing", "autoupdate-freq", "logfile", "log-directory", "transport-loglevel", "origincert", "pidfile",
     "label", "tag", "management-diagnostics", "post-quantum", "proxy-dns", "edge-bind-address",
     "features", "rpc-timeout", "write-stream-timeout", "dial-edge-timeout", "api-url",
     "trace-output", "is-autoupdated", "overwrite-dns",

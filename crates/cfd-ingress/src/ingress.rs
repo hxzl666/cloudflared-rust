@@ -58,6 +58,8 @@ pub enum Service {
     Tcp { host: String, port: u16 },
     /// Fixed status code reply.
     Status(u16),
+    /// HTTP origin over a Unix socket (`unix:/path/to.sock`).
+    Unix { path: String },
 }
 
 impl Service {
@@ -66,6 +68,7 @@ impl Service {
             Service::Http { tls, host, port } => format!("{}://{}:{}", if *tls { "https" } else { "http" }, host, port),
             Service::Tcp { host, port } => format!("tcp://{host}:{port}"),
             Service::Status(c) => format!("http_status:{c}"),
+            Service::Unix { path } => format!("unix:{path}"),
         }
     }
 }
@@ -225,6 +228,12 @@ fn validate_hostname(r: &RuleCfg, idx: usize, total: usize) -> Result<(), String
 }
 
 fn parse_service(s: &str) -> Result<Service, String> {
+    if let Some(path) = s.strip_prefix("unix:") {
+        if path.is_empty() || !path.starts_with('/') {
+            return Err(format!("{s} is an invalid address, unix socket path must be absolute"));
+        }
+        return Ok(Service::Unix { path: path.to_string() });
+    }
     if let Some(code) = s.strip_prefix("http_status:") {
         let n: i64 = code.parse().map_err(|e| format!("invalid HTTP status code: {e}"))?;
         if !(100..=999).contains(&n) {
@@ -288,7 +297,7 @@ mod tests {
     #[test]
     fn unknown_scheme_rejected() {
         assert!(parse("ingress:\n  - service: ftp://127.0.0.1:21\n").is_err());
-        assert!(parse("ingress:\n  - service: unix:/tmp/x.sock\n").is_err());
+        assert!(parse("ingress:\n  - service: unix:/tmp/x.sock\n").is_ok());
     }
 
     #[test]
