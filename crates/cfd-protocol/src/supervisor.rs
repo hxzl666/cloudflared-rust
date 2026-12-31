@@ -419,6 +419,12 @@ mod tests {
         assert_eq!(s.current(), Protocol::Quic);
         assert!(s.maybe_fallback(8, false));
         assert_eq!(s.current(), Protocol::Http2);
+        // expired health record no longer blocks soft fallback
+        let s = Selector::new(ProtocolMode::Auto, 8);
+        *s.quic_ok_at.lock().unwrap() =
+            Some(std::time::Instant::now() - QUIC_HEALTH_WINDOW - std::time::Duration::from_secs(1));
+        assert!(s.maybe_fallback(8, false));
+        assert_eq!(s.current(), Protocol::Http2);
         // explicit modes never switch
         let s = Selector::new(ProtocolMode::Quic, 8);
         assert!(!s.maybe_fallback(100, true));
