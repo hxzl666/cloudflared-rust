@@ -183,15 +183,72 @@ const KNOWN_TOP_LEVEL: &[&str] = &[
     "write-stream-timeout", "dial-edge-timeout", "api-url", "trace-output", "is-autoupdated", "overwrite-dns",
 ];
 
+/// Known upstream keys this build does not implement: setting them must fail
+/// loudly instead of being silently ignored (no fake parameters).
+const UNSUPPORTED_TOP_LEVEL: &[&str] = &[
+    "warp-routing", "logfile", "log-directory", "transport-loglevel", "origincert", "pidfile",
+    "label", "tag", "management-diagnostics", "post-quantum", "proxy-dns", "edge-bind-address",
+    "features", "rpc-timeout", "write-stream-timeout", "dial-edge-timeout", "api-url",
+    "trace-output", "is-autoupdated", "overwrite-dns",
+];
+const UNSUPPORTED_ORIGIN_KEYS: &[&str] = &[
+    "noHappyEyeballs", "keepAliveConnections", "keepAliveTimeout", "http2Origin",
+    "bastionMode", "proxyAddress", "proxyPort", "proxyType", "ipRules", "access",
+];
+
+fn validate_raw(raw: &serde_yaml_ng::Value) -> Result<(), String> {
+    let unknown = unknown_keys(raw);
+    if !unknown.is_empty() {
+        return Err(unknown.join("; "));
+    }
+    let Some(map) = raw.as_mapping() else { return Ok(()) };
+    for (k, v) in map {
+        let Some(key) = k.as_str() else { continue };
+        if UNSUPPORTED_TOP_LEVEL.contains(&key) && !v.is_null() {
+            return Err(format!("config field {key} is not supported by cloudflared-rust"));
+        }
+        let check_origin = |ov: &serde_yaml_ng::Value, ctx: &str| -> Result<(), String> {
+            if let Some(m) = ov.as_mapping() {
+                for ok in m.keys() {
+                    if let Some(n) = ok.as_str() {
+                        if UNSUPPORTED_ORIGIN_KEYS.contains(&n) {
+                            return Err(format!("{ctx}.{n} is not supported by cloudflared-rust"));
+                        }
+                    }
+                }
+            }
+            Ok(())
+        };
+        match key {
+            "originRequest" => check_origin(v, "originRequest")?,
+            "ingress" => {
+                if let Some(rules) = v.as_sequence() {
+                    for (i, r) in rules.iter().enumerate() {
+                        if let Some(ov) = r.as_mapping().and_then(|m| m.get(serde_yaml_ng::Value::String("originRequest".into()))) {
+                            check_origin(ov, &format!("ingress[{i}].originRequest"))?;
+                        }
+                    }
+                }
+            }
+            _ => {}
+        }
+    }
+    Ok(())
+}
+
 impl Config {
     pub fn from_yaml(text: &str) -> Result<Config, String> {
         if text.trim().is_empty() {
             return Ok(Config::default());
         }
-        serde_yaml_ng::from_str::<Option<Config>>(text).map(|c| c.unwrap_or_default()).map_err(|e| e.to_string())
+        let raw: serde_yaml_ng::Value = serde_yaml_ng::from_str(text).map_err(|e| e.to_string())?;
+        validate_raw(&raw)?;
+        serde_yaml_ng::from_value::<Option<Config>>(raw).map(|c| c.unwrap_or_default()).map_err(|e| e.to_string())
     }
 
     pub fn from_json(text: &str) -> Result<Config, String> {
+        let raw: serde_yaml_ng::Value = serde_json::from_str(text).map_err(|e| e.to_string())?;
+        validate_raw(&raw)?;
         serde_json::from_str::<Option<Config>>(text).map(|c| c.unwrap_or_default()).map_err(|e| e.to_string())
     }
 }
@@ -248,6 +305,16 @@ fn origin_keys(v: &serde_yaml_ng::Value, out: &mut Vec<String>, ctx: &str) {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn strict_config_rejects_unknown_and_unsupported() {
+        assert!(Config::from_yaml("bogus-field: 1\n").is_err());
+        assert!(Config::from_yaml("warp-routing:\n  enabled: true\n").is_err());
+        assert!(Config::from_yaml("originRequest:\n  http2Origin: true\n").is_err());
+        assert!(Config::from_yaml("ingress:\n  - service: http://127.0.0.1:8080\n    originRequest:\n      bastionMode: true\n").is_err());
+        assert!(Config::from_yaml("no-autoupdate: true\ningress:\n  - service: http_status:404\n").is_ok());
+        assert!(Config::from_json("{\"bogus\":1}").is_err());
+    }
 
     #[test]
     fn durations() {

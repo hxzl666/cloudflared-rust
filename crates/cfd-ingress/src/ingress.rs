@@ -258,7 +258,7 @@ fn parse_service(s: &str) -> Result<Service, String> {
         "ssh" => Service::Tcp { host, port: u.port().unwrap_or(22) },
         "rdp" => Service::Tcp { host, port: u.port().unwrap_or(3389) },
         "smb" => Service::Tcp { host, port: u.port().unwrap_or(445) },
-        _ => Service::Tcp { host, port: u.port().unwrap_or(7864) },
+        other => return Err(format!("{s} is an invalid address: scheme {other:?} is not supported by cloudflared-rust")),
     })
 }
 
@@ -283,6 +283,13 @@ mod tests {
         assert_eq!(i.find("x.example.org", "/other").unwrap().service, Service::Status(404));
         assert_eq!(i.find("ssh.example.com", "/").unwrap().service, Service::Tcp { host: "127.0.0.1".into(), port: 22 });
         assert_eq!(i.find("example.org", "/api/x").unwrap().service, Service::Status(404));
+    }
+
+    #[test]
+    #[test]
+    fn unknown_scheme_rejected() {
+        assert!(parse("ingress:\n  - service: ftp://127.0.0.1:21\n").is_err());
+        assert!(parse("ingress:\n  - service: unix:/tmp/x.sock\n").is_err());
     }
 
     #[test]
