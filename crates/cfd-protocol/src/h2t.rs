@@ -286,7 +286,11 @@ fn convert_request(req: &Request<h2::RecvStream>, kind: ReqKind) -> Result<Proxy
     let body_mode = if kind != ReqKind::Http {
         BodyMode::None
     } else {
-        cfd_ingress::http1::strict_body_mode(&headers, true).map_err(|e| e.to_string())?
+        // Validate Content-Length syntax/conflicts, but forward the actual
+        // H2 body as chunked: a declared length that disagrees with the
+        // DATA frames must not truncate or pad the origin request.
+        cfd_ingress::http1::strict_body_mode(&headers, true).map_err(|e| e.to_string())?;
+        if req.body().is_end_stream() { BodyMode::None } else { BodyMode::Chunked }
     };
     Ok(ProxyRequest {
         kind,

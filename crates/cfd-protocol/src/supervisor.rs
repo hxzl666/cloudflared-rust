@@ -69,6 +69,9 @@ struct Selector {
     /// QUIC was recently healthy, not forever after one success.
     quic_ok_at: Mutex<Option<std::time::Instant>>,
     fallback_at: Mutex<Option<std::time::Instant>>,
+    /// Single-flight recovery probe in progress: only that one connection
+    /// tries QUIC, others stay on HTTP/2 until the probe succeeds.
+    probing: Mutex<bool>,
     max_failures: u32,
 }
 
@@ -78,7 +81,7 @@ const QUIC_RECOVERY_PROBE: Duration = Duration::from_secs(600);
 impl Selector {
     fn new(mode: ProtocolMode, max_failures: u32) -> Selector {
         let cur = if mode == ProtocolMode::Http2 { Protocol::Http2 } else { Protocol::Quic };
-        Selector { mode, current: Mutex::new(cur), quic_ok_at: Mutex::new(None), fallback_at: Mutex::new(None), max_failures }
+        Selector { mode, current: Mutex::new(cur), quic_ok_at: Mutex::new(None), fallback_at: Mutex::new(None), probing: Mutex::new(false), max_failures }
     }
     fn current(&self) -> Protocol {
         let mut c = self.current.lock().unwrap();
@@ -91,14 +94,22 @@ impl Selector {
                 .map(|t| t.elapsed() >= QUIC_RECOVERY_PROBE)
                 .unwrap_or(false);
             if probe_due {
-                *c = Protocol::Quic;
-                *self.fallback_at.lock().unwrap() = None;
+                let mut probing = self.probing.lock().unwrap();
+                if !*probing {
+                    *probing = true;
+                    return Protocol::Quic;
+                }
             }
         }
         *c
     }
     fn note_quic_ok(&self) {
         *self.quic_ok_at.lock().unwrap() = Some(std::time::Instant::now());
+        *self.probing.lock().unwrap() = false;
+        *self.fallback_at.lock().unwrap() = None;
+        if self.mode == ProtocolMode::Auto {
+            *self.current.lock().unwrap() = Protocol::Quic;
+        }
     }
     /// Returns true if the selector just switched to HTTP/2.
     fn maybe_fallback(&self, failures: u32, quic_broken: bool) -> bool {
@@ -110,12 +121,18 @@ impl Selector {
             .lock()
             .unwrap()
             .is_some_and(|t| t.elapsed() < QUIC_HEALTH_WINDOW);
-        if recently_healthy && !quic_broken && failures < self.max_failures {
+        if recently_healthy && !quic_broken && failures < self.max_failures && !*self.probing.lock().unwrap() {
             return false;
         }
         if failures >= self.max_failures || quic_broken {
             let mut c = self.current.lock().unwrap();
-            if *c == Protocol::Quic {
+            let was_probing = {
+                let mut p = self.probing.lock().unwrap();
+                let was = *p;
+                *p = false;
+                was
+            };
+            if *c == Protocol::Quic || was_probing {
                 *c = Protocol::Http2;
                 *self.fallback_at.lock().unwrap() = Some(std::time::Instant::now());
                 return true;
@@ -417,8 +434,16 @@ mod tests {
         *s.fallback_at.lock().unwrap() =
             Some(std::time::Instant::now() - QUIC_RECOVERY_PROBE - std::time::Duration::from_secs(1));
         assert_eq!(s.current(), Protocol::Quic);
+        // single-flight: other new connections stay on HTTP/2 during probe
+        assert_eq!(s.current(), Protocol::Http2);
         assert!(s.maybe_fallback(8, false));
         assert_eq!(s.current(), Protocol::Http2);
+        // probe success switches everyone back to QUIC
+        *s.fallback_at.lock().unwrap() =
+            Some(std::time::Instant::now() - QUIC_RECOVERY_PROBE - std::time::Duration::from_secs(1));
+        assert_eq!(s.current(), Protocol::Quic);
+        s.note_quic_ok();
+        assert_eq!(s.current(), Protocol::Quic);
         // expired health record no longer blocks soft fallback
         let s = Selector::new(ProtocolMode::Auto, 8);
         *s.quic_ok_at.lock().unwrap() =
