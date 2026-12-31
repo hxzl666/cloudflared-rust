@@ -260,7 +260,7 @@ async fn forward_http(
     if http1::header_value(&headers, "user-agent").is_none() {
         headers.push(("User-Agent".into(), Vec::new()));
     }
-    let head = http1::write_request_head(&req.method, if req.target.is_empty() { "/" } else { &req.target }, &headers);
+    let head = http1::write_request_head(&req.method, if req.target.is_empty() { "/" } else { &req.target }, &headers)?;
     wr.write_all(&head).await?;
     wr.flush().await?;
 

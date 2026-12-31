@@ -252,7 +252,7 @@ async fn handle_control(
     run_control(H2Reader::new(req.into_body()), H2Writer::new(ss), ctx, local_ip).await
 }
 
-fn convert_request(req: &Request<h2::RecvStream>, kind: ReqKind) -> ProxyRequest {
+fn convert_request(req: &Request<h2::RecvStream>, kind: ReqKind) -> Result<ProxyRequest, String> {
     let hm = req.headers();
     let authority = req
         .uri()
@@ -271,17 +271,12 @@ fn convert_request(req: &Request<h2::RecvStream>, kind: ReqKind) -> ProxyRequest
         }
         headers.push((canonical_name(n), v.as_bytes().to_vec()));
     }
-    let cl = hm.get("content-length").and_then(|v| v.to_str().ok()).and_then(|v| v.trim().parse::<u64>().ok());
     let body_mode = if kind != ReqKind::Http {
         BodyMode::None
     } else {
-        match cl {
-            Some(0) => BodyMode::None,
-            Some(n) => BodyMode::Length(n),
-            None => BodyMode::Chunked,
-        }
+        cfd_ingress::http1::strict_body_mode(&headers, true).map_err(|e| e.to_string())?
     };
-    ProxyRequest {
+    Ok(ProxyRequest {
         kind,
         method: req.method().as_str().to_string(),
         host: authority.clone(),
@@ -289,7 +284,7 @@ fn convert_request(req: &Request<h2::RecvStream>, kind: ReqKind) -> ProxyRequest
         headers,
         body_mode,
         dest: authority,
-    }
+    })
 }
 
 async fn handle_request(kind: StreamType, req: Request<h2::RecvStream>, mut respond: h2::server::SendResponse<Bytes>, router: Arc<Router>) {
@@ -303,7 +298,14 @@ async fn handle_request(kind: StreamType, req: Request<h2::RecvStream>, mut resp
         StreamType::Tcp => ReqKind::Tcp,
         _ => ReqKind::Http,
     };
-    let mut preq = convert_request(&req, rk);
+    let mut preq = match convert_request(&req, rk) {
+        Ok(p) => p,
+        Err(msg) => {
+            cfd_ingress::log_warn!("rejecting malformed request framing: {msg}");
+            let _ = respond.send_response(cloudflared_error_response(), true);
+            return;
+        }
+    };
     if rk == ReqKind::Http && req.body().is_end_stream() && preq.body_mode == BodyMode::Chunked {
         preq.body_mode = BodyMode::None;
     }

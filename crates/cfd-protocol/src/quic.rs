@@ -201,16 +201,10 @@ pub fn build_proxy_request(req: &ConnectRequest) -> Result<ProxyRequest, String>
                 }
             }
             let is_ws = req.kind == ConnectionType::WebSocket;
-            let find = |n: &str| headers.iter().find(|(k, _)| k.eq_ignore_ascii_case(n)).map(|(_, v)| String::from_utf8_lossy(v).into_owned());
             let body_mode = if is_ws {
                 BodyMode::None
-            } else if find("transfer-encoding").is_some_and(|v| v.to_ascii_lowercase().contains("chunked")) {
-                BodyMode::Chunked
             } else {
-                match find("content-length").and_then(|v| v.trim().parse::<u64>().ok()) {
-                    Some(0) | None => BodyMode::None,
-                    Some(n) => BodyMode::Length(n),
-                }
+                cfd_ingress::http1::strict_body_mode(&headers, false).map_err(|e| e.to_string())?
             };
             Ok(ProxyRequest {
                 kind: if is_ws { ReqKind::WebSocket } else { ReqKind::Http },

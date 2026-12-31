@@ -19,6 +19,50 @@ pub enum BodyMode {
     Chunked,
 }
 
+/// Strict request body framing: invalid/conflicting Content-Length or
+/// Transfer-Encoding is an error, never silently downgraded.
+pub fn strict_body_mode(headers: &[(String, Vec<u8>)], chunked_default: bool) -> io::Result<BodyMode> {
+    let vals = |n: &str| -> Vec<String> {
+        headers
+            .iter()
+            .filter(|(k, _)| k.eq_ignore_ascii_case(n))
+            .map(|(_, v)| String::from_utf8_lossy(v).trim().to_string())
+            .collect()
+    };
+    let te = vals("transfer-encoding");
+    let cls = vals("content-length");
+    let bad = |m: &str| io::Error::new(io::ErrorKind::InvalidInput, m.to_string());
+    if !te.is_empty() && !cls.is_empty() {
+        return Err(bad("both Transfer-Encoding and Content-Length present"));
+    }
+    if !te.is_empty() {
+        let joined = te.join(",").to_ascii_lowercase();
+        let parts: Vec<&str> = joined.split(',').map(|p| p.trim()).collect();
+        if parts.last() == Some(&"chunked") {
+            return Ok(BodyMode::Chunked);
+        }
+        return Err(bad("unsupported Transfer-Encoding"));
+    }
+    if cls.is_empty() {
+        return Ok(if chunked_default { BodyMode::Chunked } else { BodyMode::None });
+    }
+    let mut parsed: Option<u64> = None;
+    for c in &cls {
+        for piece in c.split(',') {
+            let n: u64 = piece.trim().parse().map_err(|_| bad("invalid Content-Length"))?;
+            match parsed {
+                None => parsed = Some(n),
+                Some(m) if m != n => return Err(bad("conflicting Content-Length")),
+                _ => {}
+            }
+        }
+    }
+    Ok(match parsed {
+        Some(0) | None => BodyMode::None,
+        Some(n) => BodyMode::Length(n),
+    })
+}
+
 pub struct ResponseHead {
     pub status: u16,
     pub headers: Vec<(String, Vec<u8>)>,
@@ -188,12 +232,35 @@ impl RespBody {
     }
 }
 
-/// Serialise a request head.
+fn valid_token(s: &[u8]) -> bool {
+    !s.is_empty()
+        && s.iter().all(|&b| {
+            b.is_ascii_alphanumeric()
+                || matches!(b, b'!' | b'#' | b'$' | b'%' | b'&' | b'\'' | b'*' | b'+' | b'-' | b'.' | b'^' | b'_' | b'`' | b'|' | b'~')
+        })
+}
+
+/// Serialise a request head. Rejects CR/LF/control injection in any field.
 pub fn write_request_head(
     method: &str,
     target: &str,
     headers: &[(String, Vec<u8>)],
-) -> Vec<u8> {
+) -> io::Result<Vec<u8>> {
+    let bad = |what: &str| io::Error::new(io::ErrorKind::InvalidInput, format!("invalid {what} in request head"));
+    if !valid_token(method.as_bytes()) {
+        return Err(bad("method"));
+    }
+    if target.is_empty() || target.bytes().any(|b| b <= b' ' || b == 0x7f) {
+        return Err(bad("target"));
+    }
+    for (k, v) in headers {
+        if !valid_token(k.as_bytes()) {
+            return Err(bad("header name"));
+        }
+        if v.iter().any(|&b| (b < b' ' && b != b'\t') || b == 0x7f) {
+            return Err(bad("header value"));
+        }
+    }
     let mut out = Vec::with_capacity(512);
     out.extend_from_slice(method.as_bytes());
     out.push(b' ');
@@ -206,7 +273,7 @@ pub fn write_request_head(
         out.extend_from_slice(b"\r\n");
     }
     out.extend_from_slice(b"\r\n");
-    out
+    Ok(out)
 }
 
 /// Pump the request body into the origin using the selected framing.
@@ -280,6 +347,32 @@ mod tests {
         let mut c = std::io::Cursor::new(b"HTTP/1.1 100 Continue\r\n\r\nHTTP/1.1 204 No Content\r\n\r\n".to_vec());
         let head = read_response_head(&mut c).await.unwrap();
         assert_eq!(head.status, 204);
+    }
+
+    #[test]
+    fn request_head_rejects_crlf_injection() {
+        let h = vec![("Host".to_string(), b"example.com".to_vec())];
+        assert!(write_request_head("GET", "/", &h).is_ok());
+        assert!(write_request_head("GET\r\nInjected: 1", "/", &h).is_err());
+        assert!(write_request_head("GET", "/ HTTP/1.1\r\nInjected: 1", &h).is_err());
+        let bad_name = vec![("X\r\nInjected".to_string(), b"1".to_vec())];
+        assert!(write_request_head("GET", "/", &bad_name).is_err());
+        let bad_val = vec![("X".to_string(), b"1\r\nInjected: 2".to_vec())];
+        assert!(write_request_head("GET", "/", &bad_val).is_err());
+        let bad_ctl = vec![("X".to_string(), b"1\x00".to_vec())];
+        assert!(write_request_head("GET", "/", &bad_ctl).is_err());
+    }
+
+    #[test]
+    fn strict_framing_rejects_ambiguity() {
+        let h = |pairs: &[(&str, &str)]| pairs.iter().map(|(k, v)| (k.to_string(), v.as_bytes().to_vec())).collect::<Vec<_>>();
+        assert_eq!(strict_body_mode(&h(&[("Content-Length", "5")]), false).unwrap(), BodyMode::Length(5));
+        assert!(strict_body_mode(&h(&[("Content-Length", "abc")]), false).is_err());
+        assert!(strict_body_mode(&h(&[("Content-Length", "5"), ("Content-Length", "6")]), false).is_err());
+        assert_eq!(strict_body_mode(&h(&[("Content-Length", "5"), ("Content-Length", "5")]), false).unwrap(), BodyMode::Length(5));
+        assert!(strict_body_mode(&h(&[("Content-Length", "5"), ("Transfer-Encoding", "chunked")]), false).is_err());
+        assert_eq!(strict_body_mode(&h(&[("Transfer-Encoding", "gzip, chunked")]), false).unwrap(), BodyMode::Chunked);
+        assert!(strict_body_mode(&h(&[("Transfer-Encoding", "gzip")]), false).is_err());
     }
 
     #[tokio::test]
