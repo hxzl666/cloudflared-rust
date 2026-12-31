@@ -69,7 +69,10 @@ impl Builder {
 
     fn alloc(&mut self, words: usize) -> usize {
         let off = self.buf.len();
-        self.buf.resize(off + words * 8, 0);
+        let bytes = words.checked_mul(8).expect("capnp builder size overflow");
+        let end = off.checked_add(bytes).expect("capnp builder size overflow");
+        assert!(end <= MAX_MESSAGE_BYTES, "capnp builder message too large");
+        self.buf.resize(end, 0);
         off
     }
 
@@ -79,7 +82,9 @@ impl Builder {
 
     fn rel(slot: usize, target: usize) -> u32 {
         // offset in words from the end of the pointer to the target
+        assert!(slot % 8 == 0 && target % 8 == 0, "capnp pointer alignment");
         let off = (target as i64 - (slot as i64 + 8)) / 8;
+        assert!((-(1 << 29)..(1 << 29)).contains(&off), "capnp pointer offset out of range");
         (off as i32 as u32) & 0x3fff_ffff
     }
 
@@ -455,8 +460,8 @@ impl<'a> StructR<'a> {
         match self.byte_list(idx)? {
             None => Ok(String::new()),
             Some((b, _)) => {
-                let b = b.strip_suffix(&[0]).unwrap_or(b);
-                Ok(String::from_utf8_lossy(b).into_owned())
+                let b = b.strip_suffix(&[0]).ok_or_else(|| bad("text missing NUL terminator"))?;
+                String::from_utf8(b.to_vec()).map_err(|_| bad("text is not valid UTF-8"))
             }
         }
     }
@@ -532,8 +537,8 @@ impl<'a> StructR<'a> {
             let s2_bytes = self.m.segs.get(s2).ok_or_else(|| bad("bad segment id"))?;
             let end = o2.checked_add(n).ok_or_else(|| bad("text out of bounds"))?;
             let b = s2_bytes.get(o2..end).ok_or_else(|| bad("text out of bounds"))?;
-            let b = b.strip_suffix(&[0]).unwrap_or(b);
-            out.push(String::from_utf8_lossy(b).into_owned());
+            let b = b.strip_suffix(&[0]).ok_or_else(|| bad("text missing NUL terminator"))?;
+            out.push(String::from_utf8(b.to_vec()).map_err(|_| bad("text is not valid UTF-8"))?);
         }
         Ok(out)
     }
