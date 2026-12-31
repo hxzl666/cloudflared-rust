@@ -263,6 +263,8 @@ mod tests {
         assert_eq!(parse_args(s(&["--no-autoupdate", "tunnel", "run"])).unwrap().cmd, Command::TunnelRun { tunnel: None });
         assert_eq!(parse_args(s(&["tunnel", "run", "--no-autoupdate"])).unwrap().cmd, Command::TunnelRun { tunnel: None });
         assert_eq!(parse_args(s(&["update"])).unwrap().cmd, Command::Update);
+        assert!(parse_args(s(&["update", "extra"])).is_err());
+        assert!(parse_args(s(&["--no-autoupdate", "update", "extra"])).is_err());
     }
 
     #[test]

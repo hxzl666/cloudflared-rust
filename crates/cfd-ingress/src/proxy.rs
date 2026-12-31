@@ -139,7 +139,7 @@ impl Router {
                 #[cfg(unix)]
                 let stream = tokio::time::timeout(rule.origin.connect_timeout, tokio::net::UnixStream::connect(path)).await;
                 match stream {
-                    Ok(Ok(unix)) => match forward_http_stream(rule, Box::new(unix), req, body).await {
+                    Ok(Ok(unix)) => match forward_http_stream(rule, Box::new(unix), req, body, "localhost".to_string()).await {
                         Ok(o) => o,
                         Err(e) => Outcome::Error(format!("Unable to reach the origin service unix:{path}: {e}")),
                     },
@@ -236,7 +236,7 @@ async fn forward_http(
     mut body: BoxRead,
 ) -> io::Result<Outcome> {
     let stream = connect_origin(rule, tls_on, host, port, &req.host).await?;
-    forward_http_stream(rule, stream, req, body).await
+    forward_http_stream(rule, stream, req, body, format!("{host}:{port}")).await
 }
 
 async fn forward_http_stream(
@@ -244,6 +244,7 @@ async fn forward_http_stream(
     stream: BoxStream,
     req: ProxyRequest,
     mut body: BoxRead,
+    fallback_host: String,
 ) -> io::Result<Outcome> {
     let is_ws = req.kind == ReqKind::WebSocket;
     let (mut rd, mut wr) = tokio::io::split(stream);
@@ -261,7 +262,7 @@ async fn forward_http_stream(
         .http_host_header
         .clone()
         .or_else(|| (!req.host.is_empty()).then(|| req.host.clone()))
-        .unwrap_or_else(|| "localhost".to_string());
+        .unwrap_or(fallback_host);
     headers.insert(0, ("Host".into(), host_hdr.into_bytes()));
     let mode = if is_ws { BodyMode::None } else { req.body_mode };
     match mode {

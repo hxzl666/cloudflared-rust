@@ -128,7 +128,7 @@ async fn serve_mock_control<R, W>(
                     }
                     _ => rpc::return_results(question_id, 0, 0, |_, _| {}),
                 };
-                if w.write_all(&reply).await.is_err() {
+                if w.write_all(&reply.unwrap()).await.is_err() {
                     break;
                 }
                 let _ = w.flush().await;
@@ -201,7 +201,7 @@ async fn mock_edge_quic_framing_and_rpc_replay() {
         kind: ConnectionType::Http,
         metadata: vec![("HttpMethod".into(), "GET".into()), ("HttpHost".into(), "app.example.com".into())],
     };
-    let wire = rpc::encode_connect_request(&creq);
+    let wire = rpc::encode_connect_request(&creq).unwrap();
     assert_eq!(&wire[..6], &DATA_STREAM_SIGNATURE);
     assert_eq!(&wire[6..8], PROTOCOL_VERSION);
     let decoded = rpc::decode_connect_request(&capnp::Message::from_bytes(&wire[8..]).unwrap()).unwrap();
@@ -210,7 +210,7 @@ async fn mock_edge_quic_framing_and_rpc_replay() {
         cfd_ingress::proxy::Outcome::Http { status, headers, mut body } => {
             assert_eq!(status, 200);
             let md = cfd_protocol::quic::response_metadata(status, &headers);
-            let resp_wire = rpc::encode_connect_response(&rpc::ConnectResponse { error: String::new(), metadata: md });
+            let resp_wire = rpc::encode_connect_response(&rpc::ConnectResponse { error: String::new(), metadata: md }).unwrap();
             assert_eq!(&resp_wire[..6], &DATA_STREAM_SIGNATURE);
             assert_eq!(&resp_wire[6..8], PROTOCOL_VERSION);
             let rdec = rpc::decode_connect_response(&capnp::Message::from_bytes(&resp_wire[8..]).unwrap()).unwrap();
@@ -265,7 +265,7 @@ async fn mock_edge_quic_framing_and_rpc_replay() {
     });
     rpc_edge.write_all(&RPC_STREAM_SIGNATURE).await.unwrap();
     let new_cfg = serde_json::json!({"ingress":[{"service":"http_status:418"}]}).to_string();
-    rpc_edge.write_all(&rpc::encode_update_configuration(7, 2, new_cfg.as_bytes())).await.unwrap();
+    rpc_edge.write_all(&rpc::encode_update_configuration(7, 2, new_cfg.as_bytes()).unwrap()).await.unwrap();
     let reply = capnp::read_message(&mut rpc_edge).await.unwrap().unwrap();
     let (ver, err) = rpc::decode_update_configuration_response(&reply).unwrap();
     assert_eq!(ver, 2);
@@ -350,7 +350,7 @@ async fn mock_edge_quic_end_to_end() {
             kind: ConnectionType::Http,
             metadata: vec![("HttpMethod".into(), "GET".into()), ("HttpHost".into(), "app.example.com".into())],
         };
-        s.write_all(&rpc::encode_connect_request(&creq)).await.unwrap();
+        s.write_all(&rpc::encode_connect_request(&creq).unwrap()).await.unwrap();
         s.finish().unwrap();
 
         let mut hdr = [0u8; 8];
@@ -375,7 +375,7 @@ async fn mock_edge_quic_end_to_end() {
             kind: ConnectionType::Http,
             metadata: vec![("HttpMethod".into(), "GET".into()), ("HttpHost".into(), "unknown.test".into())],
         };
-        s.write_all(&rpc::encode_connect_request(&creq)).await.unwrap();
+        s.write_all(&rpc::encode_connect_request(&creq).unwrap()).await.unwrap();
         s.finish().unwrap();
         let mut hdr = [0u8; 8];
         r.read_exact(&mut hdr).await.unwrap();
@@ -392,7 +392,7 @@ async fn mock_edge_quic_end_to_end() {
             kind: ConnectionType::Tcp,
             metadata: vec![],
         };
-        s.write_all(&rpc::encode_connect_request(&creq)).await.unwrap();
+        s.write_all(&rpc::encode_connect_request(&creq).unwrap()).await.unwrap();
         s.write_all(b"tcp-ping").await.unwrap();
         s.finish().unwrap();
         let mut hdr = [0u8; 8];
@@ -409,7 +409,7 @@ async fn mock_edge_quic_end_to_end() {
         let (mut s, mut r) = conn.open_bi().await.unwrap();
         s.write_all(&RPC_STREAM_SIGNATURE).await.unwrap();
         let new_cfg = serde_json::json!({"ingress":[{"service":"http_status:418"}]}).to_string();
-        s.write_all(&rpc::encode_update_configuration(7, 2, new_cfg.as_bytes())).await.unwrap();
+        s.write_all(&rpc::encode_update_configuration(7, 2, new_cfg.as_bytes()).unwrap()).await.unwrap();
         s.finish().unwrap();
         let reply = capnp::read_message(&mut r).await.unwrap().unwrap();
         let (ver, err) = rpc::decode_update_configuration_response(&reply).unwrap();

@@ -42,7 +42,10 @@ impl ListPtr {
         self.count == 0
     }
     pub fn elem(&self, i: usize) -> StructPtr {
-        assert!(i < self.len());
+        if i >= self.len() {
+            // Dummy zero-size struct: any set_* on it poisons the builder.
+            return StructPtr { data: self.first, dw: 0, pw: 0 };
+        }
         StructPtr {
             data: self.first + i * (self.dw as usize + self.pw as usize) * 8,
             dw: self.dw,
@@ -104,16 +107,22 @@ impl Builder {
         }
     }
 
-    fn rel(slot: usize, target: usize) -> u32 {
+    fn rel(&mut self, slot: usize, target: usize) -> u32 {
         // offset in words from the end of the pointer to the target
-        assert!(slot % 8 == 0 && target % 8 == 0, "capnp pointer alignment");
+        if slot % 8 != 0 || target % 8 != 0 {
+            self.failed = true;
+            return 0;
+        }
         let off = (target as i64 - (slot as i64 + 8)) / 8;
-        assert!((-(1 << 29)..(1 << 29)).contains(&off), "capnp pointer offset out of range");
+        if !(-(1 << 29)..(1 << 29)).contains(&off) {
+            self.failed = true;
+            return 0;
+        }
         (off as i32 as u32) & 0x3fff_ffff
     }
 
     fn write_struct_ptr(&mut self, slot: usize, target: usize, dw: u16, pw: u16) {
-        let v = ((Self::rel(slot, target) as u64) << 2)
+        let v = ((self.rel(slot, target) as u64) << 2)
             | ((dw as u64) << 32)
             | ((pw as u64) << 48);
         self.write_u64(slot, v);
@@ -130,8 +139,11 @@ impl Builder {
         StructPtr { data, dw, pw }
     }
 
-    fn slot(&self, s: StructPtr, idx: usize) -> usize {
-        assert!(idx < s.pw as usize, "pointer index out of range");
+    fn slot(&mut self, s: StructPtr, idx: usize) -> usize {
+        if idx >= s.pw as usize {
+            self.failed = true;
+            return 0;
+        }
         s.data + s.dw as usize * 8 + idx * 8
     }
 
@@ -141,32 +153,33 @@ impl Builder {
     }
 
     pub fn set_u8(&mut self, s: StructPtr, byte: usize, v: u8) {
-        assert!(byte < s.dw as usize * 8);
-        if let Some(d) = self.buf.get_mut(s.data + byte) { *d = v; }
+        if byte >= s.dw as usize * 8 { self.failed = true; return; }
+        match self.buf.get_mut(s.data + byte) { Some(d) => *d = v, None => self.failed = true }
     }
     pub fn set_u16(&mut self, s: StructPtr, byte: usize, v: u16) {
-        assert!(byte + 2 <= s.dw as usize * 8);
-        if let Some(d) = self.buf.get_mut(s.data + byte..s.data + byte + 2) { d.copy_from_slice(&v.to_le_bytes()); }
+        if byte + 2 > s.dw as usize * 8 { self.failed = true; return; }
+        match self.buf.get_mut(s.data + byte..s.data + byte + 2) { Some(d) => d.copy_from_slice(&v.to_le_bytes()), None => self.failed = true }
     }
     pub fn set_u32(&mut self, s: StructPtr, byte: usize, v: u32) {
-        assert!(byte + 4 <= s.dw as usize * 8);
-        if let Some(d) = self.buf.get_mut(s.data + byte..s.data + byte + 4) { d.copy_from_slice(&v.to_le_bytes()); }
+        if byte + 4 > s.dw as usize * 8 { self.failed = true; return; }
+        match self.buf.get_mut(s.data + byte..s.data + byte + 4) { Some(d) => d.copy_from_slice(&v.to_le_bytes()), None => self.failed = true }
     }
     pub fn set_u64(&mut self, s: StructPtr, byte: usize, v: u64) {
-        assert!(byte + 8 <= s.dw as usize * 8);
-        if let Some(d) = self.buf.get_mut(s.data + byte..s.data + byte + 8) { d.copy_from_slice(&v.to_le_bytes()); }
+        if byte + 8 > s.dw as usize * 8 { self.failed = true; return; }
+        match self.buf.get_mut(s.data + byte..s.data + byte + 8) { Some(d) => d.copy_from_slice(&v.to_le_bytes()), None => self.failed = true }
     }
     pub fn set_bit(&mut self, s: StructPtr, bit: usize, v: bool) {
         let byte = bit / 8;
-        assert!(byte < s.dw as usize * 8);
+        if byte >= s.dw as usize * 8 { self.failed = true; return; }
         let mask = 1u8 << (bit % 8);
-        if let Some(d) = self.buf.get_mut(s.data + byte) {
-            if v { *d |= mask; } else { *d &= !mask; }
+        match self.buf.get_mut(s.data + byte) {
+            Some(d) => { if v { *d |= mask; } else { *d &= !mask; } }
+            None => self.failed = true,
         }
     }
 
     fn write_byte_list_ptr(&mut self, slot: usize, target: usize, count: usize) {
-        let v = ((Self::rel(slot, target) as u64) << 2) | 1 | (2u64 << 32) | ((count as u64) << 35);
+        let v = ((self.rel(slot, target) as u64) << 2) | 1 | (2u64 << 32) | ((count as u64) << 35);
         self.write_u64(slot, v);
     }
 
@@ -196,7 +209,7 @@ impl Builder {
     pub fn set_text_list<S: AsRef<str>>(&mut self, s: StructPtr, idx: usize, items: &[S]) {
         let slot = self.slot(s, idx);
         let off = self.alloc(items.len());
-        let v = ((Self::rel(slot, off) as u64) << 2) | 1 | (6u64 << 32) | ((items.len() as u64) << 35);
+        let v = ((self.rel(slot, off) as u64) << 2) | 1 | (6u64 << 32) | ((items.len() as u64) << 35);
         self.write_u64(slot, v);
         for (i, t) in items.iter().enumerate() {
             self.set_text_at(off + i * 8, t.as_ref());
@@ -206,9 +219,12 @@ impl Builder {
     /// Composite list of structs.
     pub fn init_struct_list(&mut self, s: StructPtr, idx: usize, count: usize, dw: u16, pw: u16) -> ListPtr {
         let slot = self.slot(s, idx);
-        let words = count * (dw as usize + pw as usize);
+        let words = match count.checked_mul(dw as usize + pw as usize) {
+            Some(w) => w,
+            None => { self.failed = true; 0 }
+        };
         let tag = self.alloc(1 + words);
-        let v = ((Self::rel(slot, tag) as u64) << 2) | 1 | (7u64 << 32) | ((words as u64) << 35);
+        let v = ((self.rel(slot, tag) as u64) << 2) | 1 | (7u64 << 32) | ((words as u64) << 35);
         self.write_u64(slot, v);
         let tagv = ((count as u64) << 2) | ((dw as u64) << 32) | ((pw as u64) << 48);
         self.write_u64(tag, tagv);
@@ -603,6 +619,23 @@ mod tests {
         assert_eq!(l[0].text(1).unwrap(), "v0");
         assert_eq!(l[1].text(0).unwrap(), "k1");
         assert_eq!(l[1].text(1).unwrap(), "");
+    }
+
+    #[test]
+    fn oversize_builder_poisons_not_panics() {
+        let mut b = Builder::new();
+        let root = b.init_root(0, 1);
+        let huge = "x".repeat(MAX_MESSAGE_BYTES + 8);
+        b.set_text(root, 0, &huge);
+        assert!(b.is_failed());
+        assert!(b.try_into_bytes().is_err());
+        // Out-of-range schema offsets poison instead of panicking.
+        let mut b = Builder::new();
+        let root = b.init_root(1, 1);
+        b.set_u64(root, 8, 1);
+        b.set_text(root, 5, "nope");
+        assert!(b.is_failed());
+        assert!(b.try_into_bytes().is_err());
     }
 
     #[test]

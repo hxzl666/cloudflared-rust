@@ -226,7 +226,7 @@ pub fn response_metadata(status: u16, headers: &[(String, Vec<u8>)]) -> Vec<(Str
 }
 
 async fn write_response(send: &mut quinn::SendStream, r: &ConnectResponse) -> std::io::Result<()> {
-    send.write_all(&rpc::encode_connect_response(r)).await?;
+    send.write_all(&rpc::encode_connect_response(r)?).await?;
     Ok(())
 }
 

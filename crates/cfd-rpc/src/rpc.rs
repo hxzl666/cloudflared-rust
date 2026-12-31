@@ -110,10 +110,10 @@ fn msg(disc: u16, dw: u16, pw: u16) -> (Builder, StructPtr, StructPtr) {
     (b, root, body)
 }
 
-pub fn bootstrap_message(question_id: u32) -> Vec<u8> {
+pub fn bootstrap_message(question_id: u32) -> io::Result<Vec<u8>> {
     let (mut b, _, body) = msg(M_BOOTSTRAP, 1, 1);
     b.set_u32(body, 0, question_id);
-    b.try_into_bytes().unwrap_or_default()
+    b.try_into_bytes()
 }
 
 /// Target of a call.
@@ -132,7 +132,7 @@ pub fn call_message(
     pdw: u16,
     ppw: u16,
     fill: impl FnOnce(&mut Builder, StructPtr),
-) -> Vec<u8> {
+) -> io::Result<Vec<u8>> {
     let (mut b, _, call) = msg(M_CALL, 3, 3);
     b.set_u32(call, 0, question_id);
     b.set_u16(call, 4, method_id);
@@ -153,36 +153,36 @@ pub fn call_message(
     let payload = b.init_struct(call, 1, 0, 2);
     let params = b.init_struct(payload, 0, pdw, ppw);
     fill(&mut b, params);
-    b.try_into_bytes().unwrap_or_default()
+    b.try_into_bytes()
 }
 
-pub fn finish_message(question_id: u32) -> Vec<u8> {
+pub fn finish_message(question_id: u32) -> io::Result<Vec<u8>> {
     let (mut b, _, f) = msg(M_FINISH, 1, 0);
     b.set_u32(f, 0, question_id);
     // releaseResultCaps defaults to true (bit 32 stored inverted) -> leave 0.
-    b.try_into_bytes().unwrap_or_default()
+    b.try_into_bytes()
 }
 
-pub fn release_message(id: u32, count: u32) -> Vec<u8> {
+pub fn release_message(id: u32, count: u32) -> io::Result<Vec<u8>> {
     let (mut b, _, r) = msg(M_RELEASE, 1, 0);
     b.set_u32(r, 0, id);
     b.set_u32(r, 4, count);
-    b.try_into_bytes().unwrap_or_default()
+    b.try_into_bytes()
 }
 
 /// Return with results payload whose content is a struct `(dw, pw)`.
-pub fn return_results(answer_id: u32, rdw: u16, rpw: u16, fill: impl FnOnce(&mut Builder, StructPtr)) -> Vec<u8> {
+pub fn return_results(answer_id: u32, rdw: u16, rpw: u16, fill: impl FnOnce(&mut Builder, StructPtr)) -> io::Result<Vec<u8>> {
     let (mut b, _, ret) = msg(M_RETURN, 2, 1);
     b.set_u32(ret, 0, answer_id);
     // releaseParamCaps default true -> 0; union discriminant results = 0.
     let payload = b.init_struct(ret, 0, 0, 2);
     let content = b.init_struct(payload, 0, rdw, rpw);
     fill(&mut b, content);
-    b.try_into_bytes().unwrap_or_default()
+    b.try_into_bytes()
 }
 
 /// Return for a Bootstrap: results content is capability index 0 hosted as export `export_id`.
-pub fn return_bootstrap(answer_id: u32, export_id: u32) -> Vec<u8> {
+pub fn return_bootstrap(answer_id: u32, export_id: u32) -> io::Result<Vec<u8>> {
     let (mut b, _, ret) = msg(M_RETURN, 2, 1);
     b.set_u32(ret, 0, answer_id);
     let payload = b.init_struct(ret, 0, 0, 2);
@@ -191,17 +191,17 @@ pub fn return_bootstrap(answer_id: u32, export_id: u32) -> Vec<u8> {
     let d = table.elem(0);
     b.set_u16(d, 0, 1); // senderHosted
     b.set_u32(d, 4, export_id);
-    b.try_into_bytes().unwrap_or_default()
+    b.try_into_bytes()
 }
 
-pub fn return_exception(answer_id: u32, reason: &str) -> Vec<u8> {
+pub fn return_exception(answer_id: u32, reason: &str) -> io::Result<Vec<u8>> {
     let (mut b, _, ret) = msg(M_RETURN, 2, 1);
     b.set_u32(ret, 0, answer_id);
     b.set_u16(ret, 6, 1); // exception
     let ex = b.init_struct(ret, 0, 1, 1);
     b.set_text(ex, 0, reason);
     b.set_u16(ex, 4, 0); // type failed
-    b.try_into_bytes().unwrap_or_default()
+    b.try_into_bytes()
 }
 
 /// Parsed RPC message envelope.
@@ -277,7 +277,7 @@ pub fn return_content(m: &Message) -> io::Result<Option<StructR<'_>>> {
 
 // ------------------------------------------------- tunnelrpc (de)serialisation
 
-pub fn encode_register_connection(question_id: u32, p: &RegisterConnectionParams) -> Vec<u8> {
+pub fn encode_register_connection(question_id: u32, p: &RegisterConnectionParams) -> io::Result<Vec<u8>> {
     call_message(question_id, Target::PromisedAnswer(0), REGISTRATION_SERVER_ID, 0, 1, 3, |b, params| {
         // RegistrationServer.registerConnection @0 (auth, tunnelId, connIndex, options)
         b.set_u8(params, 0, p.conn_index);
@@ -331,7 +331,7 @@ pub fn decode_register_connection(m: &Message) -> io::Result<RegisterConnectionP
 }
 
 /// Build the `Return` for registerConnection (used by mock edges and tests).
-pub fn encode_connection_response(answer_id: u32, r: &ConnectionResponse) -> Vec<u8> {
+pub fn encode_connection_response(answer_id: u32, r: &ConnectionResponse) -> io::Result<Vec<u8>> {
     // results: struct { result :ConnectionResponse } ; ConnectionResponse { union { error @0, connectionDetails @1 } }
     return_results(answer_id, 0, 1, |b, res| {
         let cr = b.init_struct(res, 0, 1, 1);
@@ -380,18 +380,18 @@ pub fn decode_connection_response(m: &Message) -> io::Result<ConnectionResponse>
     }
 }
 
-pub fn encode_update_local_configuration(question_id: u32, config: &[u8]) -> Vec<u8> {
+pub fn encode_update_local_configuration(question_id: u32, config: &[u8]) -> io::Result<Vec<u8>> {
     call_message(question_id, Target::PromisedAnswer(0), REGISTRATION_SERVER_ID, 2, 0, 1, |b, p| {
         b.set_data(p, 0, config);
     })
 }
 
-pub fn encode_unregister_connection(question_id: u32) -> Vec<u8> {
+pub fn encode_unregister_connection(question_id: u32) -> io::Result<Vec<u8>> {
     call_message(question_id, Target::PromisedAnswer(0), REGISTRATION_SERVER_ID, 1, 0, 0, |_, _| {})
 }
 
 /// Edge → client: ConfigurationManager.updateConfiguration(version, config)
-pub fn encode_update_configuration(question_id: u32, version: i32, config: &[u8]) -> Vec<u8> {
+pub fn encode_update_configuration(question_id: u32, version: i32, config: &[u8]) -> io::Result<Vec<u8>> {
     call_message(question_id, Target::Imported(0), CONFIGURATION_MANAGER_ID, 0, 1, 1, |b, p| {
         b.set_u32(p, 0, version as u32);
         b.set_data(p, 0, config);
@@ -403,7 +403,7 @@ pub fn decode_update_configuration(m: &Message) -> io::Result<(i32, Vec<u8>)> {
     Ok((p.u32(0) as i32, p.data(0)?.to_vec()))
 }
 
-pub fn encode_update_configuration_response(answer_id: u32, version: i32, err: &str) -> Vec<u8> {
+pub fn encode_update_configuration_response(answer_id: u32, version: i32, err: &str) -> io::Result<Vec<u8>> {
     return_results(answer_id, 0, 1, |b, res| {
         let r = b.init_struct(res, 0, 1, 1);
         b.set_u32(r, 0, version as u32);
@@ -467,7 +467,10 @@ impl<R: AsyncRead + Unpin, W: AsyncWrite + Unpin> RegistrationClient<R, W> {
             // question 0 is the bootstrap; it is intentionally never finished so
             // that pipelined calls on it stay valid for the connection lifetime.
             // send() poisons the stream on failure, so no reuse after error.
-            self.send(&bootstrap_message(0)).await?;
+            if let Err(e) = self.send(&bootstrap_message(0)?).await {
+                self.poisoned = true;
+                return Err(e);
+            }
             self.bootstrapped = true;
         }
         Ok(())
@@ -491,11 +494,11 @@ impl<R: AsyncRead + Unpin, W: AsyncWrite + Unpin> RegistrationClient<R, W> {
                 // Bootstrap answer (q0) or stale answers: ignore.
                 Rpc::Return { .. } | Rpc::Finish { .. } | Rpc::Release { .. } => {}
                 Rpc::Bootstrap { question_id } => {
-                    let b = return_exception(question_id, "client does not export a bootstrap interface");
+                    let b = return_exception(question_id, "client does not export a bootstrap interface")?;
                     self.send(&b).await?;
                 }
                 Rpc::Call { question_id, .. } => {
-                    let b = return_exception(question_id, "method not implemented");
+                    let b = return_exception(question_id, "method not implemented")?;
                     self.send(&b).await?;
                 }
                 Rpc::Unimplemented | Rpc::Other(_) => {}
@@ -508,10 +511,13 @@ impl<R: AsyncRead + Unpin, W: AsyncWrite + Unpin> RegistrationClient<R, W> {
         self.send(&bytes).await?;
         let r = self.await_return(qid).await;
         if r.is_err() {
+            // Stream may be desynced (late/partial frame); never reuse it,
+            // and do not attempt a finish frame on a poisoned stream.
             self.poisoned = true;
+            return r;
         }
         // Best effort finish of the completed question.
-        let _ = self.send(&finish_message(qid)).await;
+        if let Ok(f) = finish_message(qid) { let _ = self.send(&f).await; }
         r
     }
 
@@ -534,7 +540,7 @@ impl<R: AsyncRead + Unpin, W: AsyncWrite + Unpin> RegistrationClient<R, W> {
                     let m = capnp::read_message_after(&mut self.r, b[0]).await?;
                     match parse(&m)? {
                         Rpc::Bootstrap { question_id } | Rpc::Call { question_id, .. } => {
-                            let reply = return_exception(question_id, "method not implemented");
+                            let reply = return_exception(question_id, "method not implemented")?;
                             self.send(&reply).await?;
                         }
                         _ => {}
@@ -554,7 +560,7 @@ impl<R: AsyncRead + Unpin, W: AsyncWrite + Unpin> RegistrationClient<R, W> {
 
     pub async fn register_connection(&mut self, p: &RegisterConnectionParams) -> Result<ConnectionResponse, RpcError> {
         let q = self.qid();
-        let m = self.roundtrip(q, encode_register_connection(q, p)).await?;
+        let m = self.roundtrip(q, encode_register_connection(q, p)?).await?;
         Ok(decode_connection_response(&m)?)
     }
 
@@ -563,13 +569,13 @@ impl<R: AsyncRead + Unpin, W: AsyncWrite + Unpin> RegistrationClient<R, W> {
             return Err(RpcError::Protocol("local configuration too large".into()));
         }
         let q = self.qid();
-        self.roundtrip(q, encode_update_local_configuration(q, config)).await?;
+        self.roundtrip(q, encode_update_local_configuration(q, config)?).await?;
         Ok(())
     }
 
     pub async fn unregister_connection(&mut self) -> Result<(), RpcError> {
         let q = self.qid();
-        self.roundtrip(q, encode_unregister_connection(q)).await?;
+        self.roundtrip(q, encode_unregister_connection(q)?).await?;
         Ok(())
     }
 }
@@ -611,7 +617,7 @@ where
             }
             _ => None,
         };
-        if let Some(bytes) = reply {
+        if let Some(Ok(bytes)) = reply {
             w.write_all(&bytes).await?;
             w.flush().await?;
         }
@@ -670,7 +676,7 @@ fn read_metadata(s: StructR<'_>, idx: usize) -> io::Result<Vec<(String, String)>
     s.struct_list(idx)?.into_iter().map(|e| Ok((e.text(0)?, e.text(1)?))).collect()
 }
 
-pub fn encode_connect_request(r: &ConnectRequest) -> Vec<u8> {
+pub fn encode_connect_request(r: &ConnectRequest) -> io::Result<Vec<u8>> {
     let mut b = Builder::new();
     let root = b.init_root(1, 2);
     b.set_u16(root, 0, match r.kind {
@@ -683,8 +689,8 @@ pub fn encode_connect_request(r: &ConnectRequest) -> Vec<u8> {
     let mut out = Vec::new();
     out.extend_from_slice(&DATA_STREAM_SIGNATURE);
     out.extend_from_slice(PROTOCOL_VERSION);
-    out.extend_from_slice(&b.try_into_bytes().unwrap_or_default());
-    out
+    out.extend_from_slice(&b.try_into_bytes()?);
+    Ok(out)
 }
 
 pub fn decode_connect_request(m: &Message) -> io::Result<ConnectRequest> {
@@ -698,7 +704,7 @@ pub fn decode_connect_request(m: &Message) -> io::Result<ConnectRequest> {
     Ok(ConnectRequest { dest: root.text(0)?, kind, metadata: read_metadata(root, 1)? })
 }
 
-pub fn encode_connect_response(r: &ConnectResponse) -> Vec<u8> {
+pub fn encode_connect_response(r: &ConnectResponse) -> io::Result<Vec<u8>> {
     let mut b = Builder::new();
     let root = b.init_root(0, 2);
     if !r.error.is_empty() {
@@ -708,8 +714,8 @@ pub fn encode_connect_response(r: &ConnectResponse) -> Vec<u8> {
     let mut out = Vec::new();
     out.extend_from_slice(&DATA_STREAM_SIGNATURE);
     out.extend_from_slice(PROTOCOL_VERSION);
-    out.extend_from_slice(&b.try_into_bytes().unwrap_or_default());
-    out
+    out.extend_from_slice(&b.try_into_bytes()?);
+    Ok(out)
 }
 
 pub fn decode_connect_response(m: &Message) -> io::Result<ConnectResponse> {
@@ -744,7 +750,7 @@ mod tests {
     #[test]
     fn register_connection_roundtrip() {
         let p = sample_params();
-        let bytes = encode_register_connection(1, &p);
+        let bytes = encode_register_connection(1, &p).unwrap();
         let m = Message::from_bytes(&bytes).unwrap();
         match parse(&m).unwrap() {
             Rpc::Call { question_id, target, interface_id, method_id } => {
@@ -768,7 +774,7 @@ mod tests {
             }),
             ConnectionResponse::Error(ConnectionError { cause: "EDUPCONN".into(), retry_after_ns: 5_000_000_000, should_retry: true }),
         ] {
-            let m = Message::from_bytes(&encode_connection_response(1, &r)).unwrap();
+            let m = Message::from_bytes(&encode_connection_response(1, &r).unwrap()).unwrap();
             assert_eq!(decode_connection_response(&m).unwrap(), r);
         }
     }
@@ -780,29 +786,29 @@ mod tests {
             kind: ConnectionType::WebSocket,
             metadata: vec![("HttpMethod".into(), "GET".into()), ("HttpHeader:Accept".into(), "*/*".into())],
         };
-        let b = encode_connect_request(&req);
+        let b = encode_connect_request(&req).unwrap();
         assert_eq!(&b[..6], &DATA_STREAM_SIGNATURE);
         assert_eq!(&b[6..8], b"01");
         let m = Message::from_bytes(&b[8..]).unwrap();
         assert_eq!(decode_connect_request(&m).unwrap(), req);
         let resp = ConnectResponse { error: String::new(), metadata: vec![("HttpStatus".into(), "200".into())] };
-        let b = encode_connect_response(&resp);
+        let b = encode_connect_response(&resp).unwrap();
         let m = Message::from_bytes(&b[8..]).unwrap();
         assert_eq!(decode_connect_response(&m).unwrap(), resp);
     }
 
     #[test]
     fn update_configuration_roundtrip() {
-        let m = Message::from_bytes(&encode_update_configuration(5, 42, b"{\"a\":1}")).unwrap();
+        let m = Message::from_bytes(&encode_update_configuration(5, 42, b"{\"a\":1}").unwrap()).unwrap();
         assert_eq!(decode_update_configuration(&m).unwrap(), (42, b"{\"a\":1}".to_vec()));
-        let m = Message::from_bytes(&encode_update_configuration_response(5, 42, "oops")).unwrap();
+        let m = Message::from_bytes(&encode_update_configuration_response(5, 42, "oops").unwrap()).unwrap();
         assert_eq!(decode_update_configuration_response(&m).unwrap(), (42, "oops".to_string()));
     }
 
     #[test]
     fn golden_bootstrap_bytes() {
         // Message{bootstrap{questionId=0}}: 1 segment of 4 words.
-        let b = bootstrap_message(0);
+        let b = bootstrap_message(0).unwrap();
         assert_eq!(&b[..8], &[0, 0, 0, 0, 5, 0, 0, 0]);
         let m = Message::from_bytes(&b).unwrap();
         assert_eq!(parse(&m).unwrap(), Rpc::Bootstrap { question_id: 0 });
@@ -832,7 +838,7 @@ mod tests {
                             ),
                             _ => return_results(question_id, 0, 0, |_, _| {}),
                         };
-                        sw.write_all(&reply).await.unwrap();
+                        sw.write_all(&reply.unwrap()).await.unwrap();
                     }
                     Rpc::Finish { .. } => seen.push("finish".into()),
                     _ => {}
