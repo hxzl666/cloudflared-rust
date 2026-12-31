@@ -65,27 +65,55 @@ pub struct TunnelConfig {
 struct Selector {
     mode: ProtocolMode,
     current: Mutex<Protocol>,
-    quic_ok: AtomicBool,
+    /// Last successful QUIC registration; fallback is blocked only while
+    /// QUIC was recently healthy, not forever after one success.
+    quic_ok_at: Mutex<Option<std::time::Instant>>,
+    fallback_at: Mutex<Option<std::time::Instant>>,
     max_failures: u32,
 }
+
+const QUIC_HEALTH_WINDOW: Duration = Duration::from_secs(600);
+const QUIC_RECOVERY_PROBE: Duration = Duration::from_secs(600);
 
 impl Selector {
     fn new(mode: ProtocolMode, max_failures: u32) -> Selector {
         let cur = if mode == ProtocolMode::Http2 { Protocol::Http2 } else { Protocol::Quic };
-        Selector { mode, current: Mutex::new(cur), quic_ok: AtomicBool::new(false), max_failures }
+        Selector { mode, current: Mutex::new(cur), quic_ok_at: Mutex::new(None), fallback_at: Mutex::new(None), max_failures }
     }
     fn current(&self) -> Protocol {
-        *self.current.lock().unwrap()
+        let mut c = self.current.lock().unwrap();
+        // Recovery probe: after a while on HTTP/2, let new connections try QUIC again.
+        if self.mode == ProtocolMode::Auto && *c == Protocol::Http2 {
+            if let Some(t) = *self.fallback_at.lock().unwrap() {
+                if t.elapsed() >= QUIC_RECOVERY_PROBE {
+                    *c = Protocol::Quic;
+                    *self.fallback_at.lock().unwrap() = None;
+                }
+            }
+        }
+        *c
+    }
+    fn note_quic_ok(&self) {
+        *self.quic_ok_at.lock().unwrap() = Some(std::time::Instant::now());
     }
     /// Returns true if the selector just switched to HTTP/2.
     fn maybe_fallback(&self, failures: u32, quic_broken: bool) -> bool {
-        if self.mode != ProtocolMode::Auto || self.quic_ok.load(Ordering::SeqCst) {
+        if self.mode != ProtocolMode::Auto {
+            return false;
+        }
+        let recently_healthy = self
+            .quic_ok_at
+            .lock()
+            .unwrap()
+            .is_some_and(|t| t.elapsed() < QUIC_HEALTH_WINDOW);
+        if recently_healthy && !quic_broken {
             return false;
         }
         if failures >= self.max_failures || quic_broken {
             let mut c = self.current.lock().unwrap();
             if *c == Protocol::Quic {
                 *c = Protocol::Http2;
+                *self.fallback_at.lock().unwrap() = Some(std::time::Instant::now());
                 return true;
             }
         }
@@ -161,7 +189,7 @@ pub async fn run(cfg: TunnelConfig, shutdown: watch::Receiver<bool>) -> Result<(
         let c0 = c0_tx.clone();
         Arc::new(move |index: u8, d: &ConnectionDetails, p: Protocol| {
             if p == Protocol::Quic {
-                sel.quic_ok.store(true, Ordering::SeqCst);
+                sel.note_quic_ok();
             }
             let id = crate::creds::format_uuid(&d.uuid);
             log_info!(
@@ -370,10 +398,12 @@ mod tests {
         assert_eq!(s.current(), Protocol::Http2);
         let s = Selector::new(ProtocolMode::Auto, 8);
         assert!(s.maybe_fallback(1, true));
-        // once QUIC succeeded, never fall back
+        // recently-healthy QUIC blocks soft fallback, but broken QUIC still falls back
         let s = Selector::new(ProtocolMode::Auto, 8);
-        s.quic_ok.store(true, Ordering::SeqCst);
-        assert!(!s.maybe_fallback(100, true));
+        s.note_quic_ok();
+        assert!(!s.maybe_fallback(100, false));
+        assert!(s.maybe_fallback(1, true));
+        assert_eq!(s.current(), Protocol::Http2);
         // explicit modes never switch
         let s = Selector::new(ProtocolMode::Quic, 8);
         assert!(!s.maybe_fallback(100, true));
