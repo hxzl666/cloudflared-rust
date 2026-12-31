@@ -183,6 +183,10 @@ pub struct Config {
     pub grace_period: Option<Dur>,
     pub retries: Option<u32>,
     pub metrics: Option<String>,
+    #[serde(rename = "no-autoupdate")]
+    pub no_autoupdate: Option<bool>,
+    #[serde(rename = "autoupdate-freq")]
+    pub autoupdate_freq: Option<Dur>,
     pub cacert: Option<String>,
     pub edge: Option<EdgeList>,
     #[serde(skip)]
@@ -220,23 +224,38 @@ const UNSUPPORTED_ORIGIN_KEYS: &[&str] = &[
     "bastionMode", "proxyAddress", "proxyPort", "proxyType", "ipRules", "access",
 ];
 
+pub fn unsupported_keys(raw: &serde_yaml_ng::Value) -> Vec<String> {
+    let mut out = Vec::new();
+    let _ = validate_unsupported(raw, &mut out);
+    out
+}
+
 fn validate_raw(raw: &serde_yaml_ng::Value) -> Result<(), String> {
     let unknown = unknown_keys(raw);
     if !unknown.is_empty() {
         return Err(unknown.join("; "));
     }
+    let mut out = Vec::new();
+    validate_unsupported(raw, &mut out)?;
+    if !out.is_empty() {
+        return Err(out.join("; "));
+    }
+    Ok(())
+}
+
+fn validate_unsupported(raw: &serde_yaml_ng::Value, out: &mut Vec<String>) -> Result<(), String> {
     let Some(map) = raw.as_mapping() else { return Ok(()) };
     for (k, v) in map {
         let Some(key) = k.as_str() else { continue };
         if UNSUPPORTED_TOP_LEVEL.contains(&key) && !v.is_null() {
-            return Err(format!("config field {key} is not supported by cloudflared-rust"));
+            out.push(format!("config field {key} is not supported by cloudflared-rust"));
         }
-        let check_origin = |ov: &serde_yaml_ng::Value, ctx: &str| -> Result<(), String> {
+        let mut check_origin = |ov: &serde_yaml_ng::Value, ctx: &str| -> Result<(), String> {
             if let Some(m) = ov.as_mapping() {
                 for ok in m.keys() {
                     if let Some(n) = ok.as_str() {
                         if UNSUPPORTED_ORIGIN_KEYS.contains(&n) {
-                            return Err(format!("{ctx}.{n} is not supported by cloudflared-rust"));
+                            out.push(format!("{ctx}.{n} is not supported by cloudflared-rust"));
                         }
                     }
                 }

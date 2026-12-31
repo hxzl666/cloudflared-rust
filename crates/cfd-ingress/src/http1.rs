@@ -38,6 +38,11 @@ pub fn strict_body_mode(headers: &[(String, Vec<u8>)], chunked_default: bool) ->
     if !te.is_empty() {
         let joined = te.join(",").to_ascii_lowercase();
         let parts: Vec<&str> = joined.split(',').map(|p| p.trim()).collect();
+        if parts.iter().any(|p| p.is_empty() || !valid_token(p.as_bytes()))
+            || parts.iter().filter(|p| **p == "chunked").count() != 1
+        {
+            return Err(bad("invalid Transfer-Encoding"));
+        }
         if parts.last() == Some(&"chunked") {
             return Ok(BodyMode::Chunked);
         }
@@ -81,6 +86,11 @@ pub async fn read_response_head<R: AsyncRead + Unpin>(r: &mut R) -> io::Result<R
                 let status = resp.code.unwrap_or(502);
                 let hs: Vec<(String, Vec<u8>)> =
                     resp.headers.iter().map(|h| (h.name.to_string(), h.value.to_vec())).collect();
+                for (k, v) in &hs {
+                    if !valid_token(k.as_bytes()) || v.iter().any(|&b| (b < b' ' && b != b'\t') || b == 0x7f) {
+                        return Err(io::Error::new(io::ErrorKind::InvalidData, "invalid origin response header"));
+                    }
+                }
                 let _ = buf.split_to(n);
                 if (100..200).contains(&status) && status != 101 {
                     continue;

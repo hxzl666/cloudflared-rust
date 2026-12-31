@@ -40,6 +40,10 @@ pub fn validate_text(text: &str, is_json: bool) -> (Vec<String>, Result<(), Stri
     } else {
         if let Ok(raw) = serde_yaml_ng::from_str::<serde_yaml_ng::Value>(text) {
             warnings = config::unknown_keys(&raw);
+            let unsupported = config::unsupported_keys(&raw);
+            if !unsupported.is_empty() {
+                return (warnings, Err(unsupported.join("; ")));
+            }
         }
         match Config::from_yaml_lenient(text) {
             Ok(c) => c,
