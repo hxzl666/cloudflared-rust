@@ -114,11 +114,15 @@ impl Router {
             Service::Status(code) => {
                 // Drain (and thereby length-validate) the request body so a
                 // malformed Content-Length is rejected on this path too.
-                let mut body = body;
+                let mut body = tokio::io::AsyncReadExt::take(body, 16 * 1024 * 1024 + 1);
                 let mut sink = tokio::io::sink();
-                match tokio::io::copy(&mut body, &mut sink).await {
-                    Ok(_) => Outcome::Http { status: *code, headers: vec![], body: RespBody::empty() },
-                    Err(e) => Outcome::Error(format!("invalid request body: {e}")),
+                match tokio::time::timeout(Duration::from_secs(10), tokio::io::copy(&mut body, &mut sink)).await {
+                    Ok(Ok(n)) if n > 16 * 1024 * 1024 => {
+                        Outcome::Error("request body too large for status service".into())
+                    }
+                    Err(_) => Outcome::Error("request body drain timeout".into()),
+                    Ok(Ok(_)) => Outcome::Http { status: *code, headers: vec![], body: RespBody::empty() },
+                    Ok(Err(e)) => Outcome::Error(format!("invalid request body: {e}")),
                 }
             }
             Service::Tcp { host, port } => {

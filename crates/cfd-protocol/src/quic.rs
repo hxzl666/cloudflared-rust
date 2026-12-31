@@ -203,6 +203,9 @@ pub fn build_proxy_request(req: &ConnectRequest) -> Result<ProxyRequest, String>
             let is_ws = req.kind == ConnectionType::WebSocket;
             // Validate framing even for WebSocket (headers are forwarded).
             let framed = cfd_ingress::http1::strict_body_mode(&headers, false).map_err(|e| e.to_string())?;
+            if is_ws && framed != BodyMode::None {
+                return Err("WebSocket request must not declare a body".into());
+            }
             if is_ws {
                 headers.retain(|(k, _)| {
                     !k.eq_ignore_ascii_case("content-length") && !k.eq_ignore_ascii_case("transfer-encoding")
