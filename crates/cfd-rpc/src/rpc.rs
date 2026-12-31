@@ -307,9 +307,10 @@ pub fn decode_register_connection(m: &Message) -> io::Result<RegisterConnectionP
     let client = opts.struct_ptr(0)?.ok_or_else(|| bad("missing client"))?;
     let mut cid = [0u8; 16];
     let c = client.data(0)?;
-    if c.len() == 16 {
-        cid.copy_from_slice(c);
+    if c.len() != 16 {
+        return Err(bad("client_id must be 16 bytes"));
     }
+    cid.copy_from_slice(c);
     Ok(RegisterConnectionParams {
         auth: TunnelAuth { account_tag: auth.text(0)?, tunnel_secret: auth.data(1)?.to_vec() },
         tunnel_id: p.data(1)?.to_vec(),
@@ -367,7 +368,7 @@ pub fn decode_connection_response(m: &Message) -> io::Result<ConnectionResponse>
                 should_retry: e.bit(64),
             }))
         }
-        _ => {
+        1 => {
             let d = inner.ok_or_else(|| bad("missing details"))?;
             Ok(ConnectionResponse::Details(ConnectionDetails {
                 uuid: d.data(0)?.to_vec(),
@@ -375,6 +376,7 @@ pub fn decode_connection_response(m: &Message) -> io::Result<ConnectionResponse>
                 tunnel_is_remotely_managed: d.bit(0),
             }))
         }
+        n => Err(bad(&format!("unknown ConnectionResponse union discriminant {n}"))),
     }
 }
 
@@ -452,8 +454,12 @@ impl<R: AsyncRead + Unpin, W: AsyncWrite + Unpin> RegistrationClient<R, W> {
     }
 
     async fn await_return(&mut self, qid: u32) -> Result<Message, RpcError> {
+        let deadline = tokio::time::Instant::now() + std::time::Duration::from_secs(30);
         loop {
-            let Some(m) = capnp::read_message(&mut self.r).await? else {
+            let read = tokio::time::timeout_at(deadline, capnp::read_message(&mut self.r))
+                .await
+                .map_err(|_| RpcError::Timeout)?;
+            let Some(m) = read? else {
                 return Err(RpcError::Io(io::ErrorKind::UnexpectedEof.into()));
             };
             match parse(&m)? {
@@ -517,7 +523,9 @@ impl<R: AsyncRead + Unpin, W: AsyncWrite + Unpin> RegistrationClient<R, W> {
 
     fn qid(&mut self) -> u32 {
         let q = self.next_q;
-        self.next_q += 1;
+        // Skip 0 (bootstrap) on wrap; never reuse an in-flight id in practice
+        // because roundtrips are serialised on this client.
+        self.next_q = self.next_q.checked_add(1).unwrap_or(1);
         q
     }
 
