@@ -274,8 +274,11 @@ fn convert_request(req: &Request<h2::RecvStream>, kind: ReqKind) -> Result<Proxy
     if hm.contains_key("transfer-encoding") {
         return Err("Transfer-Encoding not allowed in HTTP/2 request".into());
     }
-    if let Some(te) = hm.get("te") {
-        if !te.to_str().map(|v| v.trim().eq_ignore_ascii_case("trailers")).unwrap_or(false) {
+    let te_vals: Vec<_> = hm.get_all("te").iter().collect();
+    if !te_vals.is_empty() {
+        if te_vals.len() != 1
+            || !te_vals[0].to_str().map(|v| v.trim().eq_ignore_ascii_case("trailers")).unwrap_or(false)
+        {
             return Err("invalid TE in HTTP/2 request".into());
         }
         headers.retain(|(k, _)| !k.eq_ignore_ascii_case("te"));

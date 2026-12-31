@@ -502,6 +502,9 @@ impl<R: AsyncRead + Unpin, W: AsyncWrite + Unpin> RegistrationClient<R, W> {
         self.ensure_bootstrap().await?;
         self.send(&bytes).await?;
         let r = self.await_return(qid).await;
+        if r.is_err() {
+            self.poisoned = true;
+        }
         // Best effort finish of the completed question.
         let _ = self.send(&finish_message(qid)).await;
         r

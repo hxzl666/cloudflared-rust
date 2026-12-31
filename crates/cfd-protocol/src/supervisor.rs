@@ -106,7 +106,7 @@ impl Selector {
             .lock()
             .unwrap()
             .is_some_and(|t| t.elapsed() < QUIC_HEALTH_WINDOW);
-        if recently_healthy && !quic_broken {
+        if recently_healthy && !quic_broken && failures < self.max_failures {
             return false;
         }
         if failures >= self.max_failures || quic_broken {
@@ -401,8 +401,8 @@ mod tests {
         // recently-healthy QUIC blocks soft fallback, but broken QUIC still falls back
         let s = Selector::new(ProtocolMode::Auto, 8);
         s.note_quic_ok();
-        assert!(!s.maybe_fallback(100, false));
-        assert!(s.maybe_fallback(1, true));
+        assert!(!s.maybe_fallback(1, false));
+        assert!(s.maybe_fallback(100, false));
         assert_eq!(s.current(), Protocol::Http2);
         // explicit modes never switch
         let s = Selector::new(ProtocolMode::Quic, 8);
