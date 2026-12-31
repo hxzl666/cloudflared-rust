@@ -269,7 +269,7 @@ pub fn write_request_head(
     if !valid_token(method.as_bytes()) {
         return Err(bad("method"));
     }
-    if target.is_empty() || target.bytes().any(|b| b <= b' ' || b == 0x7f) {
+    if target.is_empty() || target.bytes().any(|b| b <= b' ' || b >= 0x7f) {
         return Err(bad("target"));
     }
     for (k, v) in headers {
