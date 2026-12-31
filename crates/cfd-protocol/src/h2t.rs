@@ -285,6 +285,7 @@ impl tokio::io::AsyncRead for DeclaredLengthReader {
                 } else {
                     self.seen += n;
                     if self.seen > self.declared {
+                        out.set_filled(before);
                         return std::task::Poll::Ready(Err(std::io::Error::new(
                             std::io::ErrorKind::InvalidData,
                             "HTTP/2 body longer than Content-Length",
@@ -330,7 +331,9 @@ fn convert_request(req: &Request<h2::RecvStream>, kind: ReqKind) -> Result<(Prox
         headers.retain(|(k, _)| !k.eq_ignore_ascii_case("te"));
     }
     if kind != ReqKind::Http {
-        // No body is forwarded for WebSocket/TCP; never leak Content-Length.
+        // Validate framing, then strip it: no body is forwarded for
+        // WebSocket/TCP, so Content-Length must never leak to the origin.
+        cfd_ingress::http1::strict_body_mode(&headers, false).map_err(|e| e.to_string())?;
         headers.retain(|(k, _)| !k.eq_ignore_ascii_case("content-length"));
     }
     let mut declared: Option<u64> = None;
@@ -533,6 +536,17 @@ mod tests {
         let e = cloudflared_error_response();
         assert_eq!(e.status(), 502);
         assert_eq!(e.headers().get(RESP_META_HEADER).unwrap(), META_CLOUDFLARED);
+    }
+
+    #[tokio::test]
+    async fn declared_length_reader_enforces_content_length() {
+        use tokio::io::AsyncReadExt;
+        for (declared, data, ok) in [(0u64, &b"x"[..], false), (5, b"abc", false), (2, b"abc", false), (3, b"abc", true), (0, b"", true)] {
+            let inner: BoxRead = Box::new(std::io::Cursor::new(data.to_vec()));
+            let mut r = DeclaredLengthReader { inner, declared, seen: 0, done: false };
+            let mut out = Vec::new();
+            assert_eq!(r.read_to_end(&mut out).await.is_ok(), ok, "declared={declared} data={data:?}");
+        }
     }
 
     #[test]
