@@ -235,7 +235,7 @@ async fn run_quick(opts: Opts) -> Result<(), String> {
     let url = opts.url.as_deref().or(conf.url.as_deref()).unwrap_or(DEFAULT_URL);
     let defaults = OriginRequest::merged(&OriginRequest::default(), &conf.origin_request);
     let ingress = Ingress::single_catch_all(url, defaults)?;
-    let quick_service = opts.quick_service.as_deref().unwrap_or(DEFAULT_QUICK_SERVICE);
+    let quick_service = opts.quick_service.as_deref().or(conf.quick_service.as_deref()).unwrap_or(DEFAULT_QUICK_SERVICE);
 
     log_info!(
         "Thank you for trying Cloudflare Tunnel. Doing so, without a Cloudflare account, is a quick way to experiment and try it out. However, be aware that these account-less Tunnels have no uptime guarantee, are subject to the Cloudflare Online Services Terms of Use (https://www.cloudflare.com/website-terms/), and Cloudflare reserves the right to investigate your use of Tunnels for violations of such terms. If you intend to use Tunnels in production you should use a pre-created named tunnel by following: https://developers.cloudflare.com/cloudflare-one/connections/connect-apps"
@@ -258,7 +258,7 @@ async fn run_quick(opts: Opts) -> Result<(), String> {
         region: opts.region.or(conf.region).unwrap_or_default(),
         grace,
         retries: opts.retries.or(conf.retries).unwrap_or(5),
-        max_edge_addr_retries: opts.max_edge_addr_retries.unwrap_or(8),
+        max_edge_addr_retries: opts.max_edge_addr_retries.or(conf.max_edge_addr_retries).unwrap_or(8),
         edge_override,
         cacert_pem,
         version: VERSION.to_string(),
@@ -386,7 +386,7 @@ async fn run_named(opts: Opts, tunnel_arg: Option<String>) -> Result<(), String>
         region: opts.region.or(conf.region).unwrap_or_default(),
         grace,
         retries: opts.retries.or(conf.retries).unwrap_or(5),
-        max_edge_addr_retries: opts.max_edge_addr_retries.unwrap_or(8),
+        max_edge_addr_retries: opts.max_edge_addr_retries.or(conf.max_edge_addr_retries).unwrap_or(8),
         edge_override,
         cacert_pem,
         version: VERSION.to_string(),

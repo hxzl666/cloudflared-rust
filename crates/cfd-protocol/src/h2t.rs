@@ -275,6 +275,7 @@ fn convert_request(req: &Request<h2::RecvStream>, kind: ReqKind) -> Result<Proxy
         if !te.to_str().map(|v| v.trim().eq_ignore_ascii_case("trailers")).unwrap_or(false) {
             return Err("invalid Transfer-Encoding in HTTP/2 request".into());
         }
+        headers.retain(|(k, _)| !k.eq_ignore_ascii_case("transfer-encoding"));
     }
     let body_mode = if kind != ReqKind::Http {
         BodyMode::None

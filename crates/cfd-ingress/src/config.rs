@@ -188,6 +188,10 @@ pub struct Config {
     #[serde(rename = "autoupdate-freq")]
     pub autoupdate_freq: Option<Dur>,
     pub cacert: Option<String>,
+    #[serde(rename = "max-edge-addr-retries")]
+    pub max_edge_addr_retries: Option<u32>,
+    #[serde(rename = "quick-service")]
+    pub quick_service: Option<String>,
     pub edge: Option<EdgeList>,
     #[serde(skip)]
     pub source: Option<String>,
@@ -208,7 +212,7 @@ const KNOWN_TOP_LEVEL: &[&str] = &[
     "logfile", "log-directory", "transport-loglevel", "no-autoupdate", "autoupdate-freq", "origincert", "pidfile",
     "max-edge-addr-retries", "quick-service", "label", "tag", "management-diagnostics", "post-quantum", "name",
     "hostname", "no-tls-verify", "http-host-header", "proxy-dns", "edge-bind-address", "features", "rpc-timeout",
-    "write-stream-timeout", "dial-edge-timeout", "api-url", "trace-output", "is-autoupdated", "overwrite-dns",
+    "write-stream-timeout", "dial-edge-timeout", "api-url", "trace-output", "is-autoupdated", "overwrite-dns", "hostname", "no-tls-verify", "http-host-header", "name",
 ];
 
 /// Known upstream keys this build does not implement: setting them must fail
@@ -217,7 +221,7 @@ const UNSUPPORTED_TOP_LEVEL: &[&str] = &[
     "warp-routing", "autoupdate-freq", "logfile", "log-directory", "transport-loglevel", "origincert", "pidfile",
     "label", "tag", "management-diagnostics", "post-quantum", "proxy-dns", "edge-bind-address",
     "features", "rpc-timeout", "write-stream-timeout", "dial-edge-timeout", "api-url",
-    "trace-output", "is-autoupdated", "overwrite-dns",
+    "trace-output", "is-autoupdated", "overwrite-dns", "hostname", "no-tls-verify", "http-host-header", "name",
 ];
 const UNSUPPORTED_ORIGIN_KEYS: &[&str] = &[
     "noHappyEyeballs", "keepAliveConnections", "keepAliveTimeout", "http2Origin",
@@ -247,6 +251,9 @@ fn validate_unsupported(raw: &serde_yaml_ng::Value, out: &mut Vec<String>) -> Re
     let Some(map) = raw.as_mapping() else { return Ok(()) };
     for (k, v) in map {
         let Some(key) = k.as_str() else { continue };
+        if key == "no-autoupdate" && v.as_bool() == Some(false) {
+            out.push("config field no-autoupdate: false is not supported by cloudflared-rust (no auto-updater)".into());
+        }
         if UNSUPPORTED_TOP_LEVEL.contains(&key) && !v.is_null() {
             out.push(format!("config field {key} is not supported by cloudflared-rust"));
         }

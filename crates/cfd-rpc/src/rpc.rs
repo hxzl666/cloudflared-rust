@@ -536,7 +536,7 @@ impl<R: AsyncRead + Unpin, W: AsyncWrite + Unpin> RegistrationClient<R, W> {
     }
 
     pub async fn update_local_configuration(&mut self, config: &[u8]) -> Result<(), RpcError> {
-        if config.len() > 16 * 1024 * 1024 {
+        if config.len() > 8 * 1024 * 1024 {
             return Err(RpcError::Protocol("local configuration too large".into()));
         }
         let q = self.qid();
