@@ -54,6 +54,7 @@ impl ListPtr {
 /// Single-segment message builder.
 pub struct Builder {
     buf: Vec<u8>,
+    failed: bool,
 }
 
 impl Default for Builder {
@@ -64,20 +65,43 @@ impl Default for Builder {
 
 impl Builder {
     pub fn new() -> Self {
-        Builder { buf: vec![0u8; 8] }
+        Builder { buf: vec![0u8; 8], failed: false }
     }
 
     fn alloc(&mut self, words: usize) -> usize {
         let off = self.buf.len();
-        let bytes = words.checked_mul(8).expect("capnp builder size overflow");
-        let end = off.checked_add(bytes).expect("capnp builder size overflow");
-        assert!(end <= MAX_MESSAGE_BYTES, "capnp builder message too large");
-        self.buf.resize(end, 0);
-        off
+        let end = words
+            .checked_mul(8)
+            .and_then(|b| off.checked_add(b))
+            .filter(|e| *e <= MAX_MESSAGE_BYTES);
+        match end {
+            Some(end) => {
+                self.buf.resize(end, 0);
+                off
+            }
+            None => {
+                // Poison the builder instead of panicking on oversized input;
+                // into_bytes() then yields an empty (invalid) frame and
+                // try_into_bytes() reports the error.
+                self.failed = true;
+                if self.buf.len() < 16 {
+                    self.buf.resize(16, 0);
+                }
+                8
+            }
+        }
+    }
+
+    pub fn is_failed(&self) -> bool {
+        self.failed
     }
 
     fn write_u64(&mut self, at: usize, v: u64) {
-        self.buf[at..at + 8].copy_from_slice(&v.to_le_bytes());
+        if let Some(dst) = self.buf.get_mut(at..at + 8) {
+            dst.copy_from_slice(&v.to_le_bytes());
+        } else {
+            self.failed = true;
+        }
     }
 
     fn rel(slot: usize, target: usize) -> u32 {
@@ -118,28 +142,26 @@ impl Builder {
 
     pub fn set_u8(&mut self, s: StructPtr, byte: usize, v: u8) {
         assert!(byte < s.dw as usize * 8);
-        self.buf[s.data + byte] = v;
+        if let Some(d) = self.buf.get_mut(s.data + byte) { *d = v; }
     }
     pub fn set_u16(&mut self, s: StructPtr, byte: usize, v: u16) {
         assert!(byte + 2 <= s.dw as usize * 8);
-        self.buf[s.data + byte..s.data + byte + 2].copy_from_slice(&v.to_le_bytes());
+        if let Some(d) = self.buf.get_mut(s.data + byte..s.data + byte + 2) { d.copy_from_slice(&v.to_le_bytes()); }
     }
     pub fn set_u32(&mut self, s: StructPtr, byte: usize, v: u32) {
         assert!(byte + 4 <= s.dw as usize * 8);
-        self.buf[s.data + byte..s.data + byte + 4].copy_from_slice(&v.to_le_bytes());
+        if let Some(d) = self.buf.get_mut(s.data + byte..s.data + byte + 4) { d.copy_from_slice(&v.to_le_bytes()); }
     }
     pub fn set_u64(&mut self, s: StructPtr, byte: usize, v: u64) {
         assert!(byte + 8 <= s.dw as usize * 8);
-        self.buf[s.data + byte..s.data + byte + 8].copy_from_slice(&v.to_le_bytes());
+        if let Some(d) = self.buf.get_mut(s.data + byte..s.data + byte + 8) { d.copy_from_slice(&v.to_le_bytes()); }
     }
     pub fn set_bit(&mut self, s: StructPtr, bit: usize, v: bool) {
         let byte = bit / 8;
         assert!(byte < s.dw as usize * 8);
         let mask = 1u8 << (bit % 8);
-        if v {
-            self.buf[s.data + byte] |= mask;
-        } else {
-            self.buf[s.data + byte] &= !mask;
+        if let Some(d) = self.buf.get_mut(s.data + byte) {
+            if v { *d |= mask; } else { *d &= !mask; }
         }
     }
 
@@ -158,7 +180,7 @@ impl Builder {
         let n = text.len() + 1;
         let words = n.div_ceil(8);
         let off = self.alloc(words);
-        self.buf[off..off + text.len()].copy_from_slice(text.as_bytes());
+        if !self.failed { self.buf[off..off + text.len()].copy_from_slice(text.as_bytes()); }
         self.write_byte_list_ptr(slot, off, n);
     }
 
@@ -166,7 +188,7 @@ impl Builder {
         let slot = self.slot(s, idx);
         let words = data.len().div_ceil(8);
         let off = self.alloc(words.max(0));
-        self.buf[off..off + data.len()].copy_from_slice(data);
+        if !self.failed { self.buf[off..off + data.len()].copy_from_slice(data); }
         self.write_byte_list_ptr(slot, off, data.len());
     }
 
@@ -200,7 +222,17 @@ impl Builder {
     }
 
     /// Finish and return the stream-framed bytes (one segment).
+    pub fn try_into_bytes(self) -> io::Result<Vec<u8>> {
+        if self.failed {
+            return Err(bad("builder message too large"));
+        }
+        Ok(self.into_bytes())
+    }
+
     pub fn into_bytes(mut self) -> Vec<u8> {
+        if self.failed {
+            return Vec::new();
+        }
         let words = (self.buf.len() / 8 - 0) as u32;
         // segment 0 includes the root pointer word that we reserved.
         let mut out = Vec::with_capacity(8 + self.buf.len());

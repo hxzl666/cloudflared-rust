@@ -271,11 +271,14 @@ fn convert_request(req: &Request<h2::RecvStream>, kind: ReqKind) -> Result<Proxy
         }
         headers.push((canonical_name(n), v.as_bytes().to_vec()));
     }
-    if let Some(te) = hm.get("transfer-encoding") {
+    if hm.contains_key("transfer-encoding") {
+        return Err("Transfer-Encoding not allowed in HTTP/2 request".into());
+    }
+    if let Some(te) = hm.get("te") {
         if !te.to_str().map(|v| v.trim().eq_ignore_ascii_case("trailers")).unwrap_or(false) {
-            return Err("invalid Transfer-Encoding in HTTP/2 request".into());
+            return Err("invalid TE in HTTP/2 request".into());
         }
-        headers.retain(|(k, _)| !k.eq_ignore_ascii_case("transfer-encoding"));
+        headers.retain(|(k, _)| !k.eq_ignore_ascii_case("te"));
     }
     let body_mode = if kind != ReqKind::Http {
         BodyMode::None
