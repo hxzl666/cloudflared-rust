@@ -349,7 +349,15 @@ fn convert_request(req: &Request<h2::RecvStream>, kind: ReqKind) -> Result<(Prox
             BodyMode::Chunked => None,
         };
         headers.retain(|(k, _)| !k.eq_ignore_ascii_case("content-length"));
-        if req.body().is_end_stream() { BodyMode::None } else { BodyMode::Chunked }
+        // Any not-yet-ended stream is forwarded chunked through
+        // DeclaredLengthReader, including declared Content-Length: 0 with
+        // DATA frames (the reader then errors on the extra bytes). Only a
+        // stream already ended at the headers has no body to validate.
+        if req.body().is_end_stream() {
+            BodyMode::None
+        } else {
+            BodyMode::Chunked
+        }
     };
     Ok((ProxyRequest {
         kind,
