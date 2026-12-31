@@ -124,7 +124,9 @@ impl Selector {
         if recently_healthy && !quic_broken && failures < self.max_failures && !*self.probing.lock().unwrap() {
             return false;
         }
-        if failures >= self.max_failures || quic_broken {
+        // A failed recovery probe ends immediately and re-arms the window,
+        // regardless of the ordinary failure threshold.
+        if failures >= self.max_failures || quic_broken || *self.probing.lock().unwrap() {
             let mut c = self.current.lock().unwrap();
             let was_probing = {
                 let mut p = self.probing.lock().unwrap();

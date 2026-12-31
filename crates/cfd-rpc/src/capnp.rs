@@ -211,6 +211,9 @@ impl Builder {
             self.failed = true;
         }
         let slot = self.slot(s, idx);
+        if self.failed {
+            return;
+        }
         let off = self.alloc(items.len());
         let v = ((self.rel(slot, off) as u64) << 2) | 1 | (6u64 << 32) | ((items.len() as u64) << 35);
         self.write_u64(slot, v);
@@ -229,6 +232,9 @@ impl Builder {
             Some(w) => w,
             None => { self.failed = true; 0 }
         };
+        if self.failed {
+            return ListPtr { first: 8, count: 0, dw, pw };
+        }
         let tag = self.alloc(1 + words);
         let v = ((self.rel(slot, tag) as u64) << 2) | 1 | (7u64 << 32) | ((words as u64) << 35);
         self.write_u64(slot, v);
