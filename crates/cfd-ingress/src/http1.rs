@@ -368,6 +368,21 @@ mod tests {
         assert_eq!(head.status, 204);
     }
 
+    #[tokio::test]
+    async fn response_head_rejects_bad_headers() {
+        for raw in [
+            &b"HTTP/1.1 200 OK\r\nBad Name: x\r\n\r\n"[..],
+            &b"HTTP/1.1 200 OK\r\nX: a\x7fb\r\n\r\n"[..],
+            &b"HTTP/1.1 200 OK\r\nX: a\x00b\r\n\r\n"[..],
+        ] {
+            let mut c = std::io::Cursor::new(raw.to_vec());
+            assert!(read_response_head(&mut c).await.is_err(), "{raw:?}");
+        }
+        // HTAB inside a value is legal.
+        let mut c = std::io::Cursor::new(b"HTTP/1.1 200 OK\r\nX: a\tb\r\n\r\n".to_vec());
+        assert_eq!(read_response_head(&mut c).await.unwrap().status, 200);
+    }
+
     #[test]
     fn request_head_rejects_crlf_injection() {
         let h = vec![("Host".to_string(), b"example.com".to_vec())];
