@@ -84,11 +84,15 @@ impl Selector {
         let mut c = self.current.lock().unwrap();
         // Recovery probe: after a while on HTTP/2, let new connections try QUIC again.
         if self.mode == ProtocolMode::Auto && *c == Protocol::Http2 {
-            if let Some(t) = *self.fallback_at.lock().unwrap() {
-                if t.elapsed() >= QUIC_RECOVERY_PROBE {
-                    *c = Protocol::Quic;
-                    *self.fallback_at.lock().unwrap() = None;
-                }
+            let probe_due = self
+                .fallback_at
+                .lock()
+                .unwrap()
+                .map(|t| t.elapsed() >= QUIC_RECOVERY_PROBE)
+                .unwrap_or(false);
+            if probe_due {
+                *c = Protocol::Quic;
+                *self.fallback_at.lock().unwrap() = None;
             }
         }
         *c

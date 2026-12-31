@@ -113,7 +113,7 @@ fn msg(disc: u16, dw: u16, pw: u16) -> (Builder, StructPtr, StructPtr) {
 pub fn bootstrap_message(question_id: u32) -> Vec<u8> {
     let (mut b, _, body) = msg(M_BOOTSTRAP, 1, 1);
     b.set_u32(body, 0, question_id);
-    b.into_bytes()
+    b.try_into_bytes().unwrap_or_default()
 }
 
 /// Target of a call.
@@ -153,21 +153,21 @@ pub fn call_message(
     let payload = b.init_struct(call, 1, 0, 2);
     let params = b.init_struct(payload, 0, pdw, ppw);
     fill(&mut b, params);
-    b.into_bytes()
+    b.try_into_bytes().unwrap_or_default()
 }
 
 pub fn finish_message(question_id: u32) -> Vec<u8> {
     let (mut b, _, f) = msg(M_FINISH, 1, 0);
     b.set_u32(f, 0, question_id);
     // releaseResultCaps defaults to true (bit 32 stored inverted) -> leave 0.
-    b.into_bytes()
+    b.try_into_bytes().unwrap_or_default()
 }
 
 pub fn release_message(id: u32, count: u32) -> Vec<u8> {
     let (mut b, _, r) = msg(M_RELEASE, 1, 0);
     b.set_u32(r, 0, id);
     b.set_u32(r, 4, count);
-    b.into_bytes()
+    b.try_into_bytes().unwrap_or_default()
 }
 
 /// Return with results payload whose content is a struct `(dw, pw)`.
@@ -178,7 +178,7 @@ pub fn return_results(answer_id: u32, rdw: u16, rpw: u16, fill: impl FnOnce(&mut
     let payload = b.init_struct(ret, 0, 0, 2);
     let content = b.init_struct(payload, 0, rdw, rpw);
     fill(&mut b, content);
-    b.into_bytes()
+    b.try_into_bytes().unwrap_or_default()
 }
 
 /// Return for a Bootstrap: results content is capability index 0 hosted as export `export_id`.
@@ -191,7 +191,7 @@ pub fn return_bootstrap(answer_id: u32, export_id: u32) -> Vec<u8> {
     let d = table.elem(0);
     b.set_u16(d, 0, 1); // senderHosted
     b.set_u32(d, 4, export_id);
-    b.into_bytes()
+    b.try_into_bytes().unwrap_or_default()
 }
 
 pub fn return_exception(answer_id: u32, reason: &str) -> Vec<u8> {
@@ -201,7 +201,7 @@ pub fn return_exception(answer_id: u32, reason: &str) -> Vec<u8> {
     let ex = b.init_struct(ret, 0, 1, 1);
     b.set_text(ex, 0, reason);
     b.set_u16(ex, 4, 0); // type failed
-    b.into_bytes()
+    b.try_into_bytes().unwrap_or_default()
 }
 
 /// Parsed RPC message envelope.
@@ -443,6 +443,10 @@ impl<R: AsyncRead + Unpin, W: AsyncWrite + Unpin> RegistrationClient<R, W> {
         if self.poisoned {
             return Err(io::Error::new(io::ErrorKind::BrokenPipe, "RPC stream poisoned by earlier write failure"));
         }
+        if bytes.is_empty() {
+            self.poisoned = true;
+            return Err(io::Error::new(io::ErrorKind::InvalidData, "refusing to send empty RPC frame (builder overflow)"));
+        }
         let fut = async {
             self.w.write_all(bytes).await?;
             self.w.flush().await
@@ -460,10 +464,11 @@ impl<R: AsyncRead + Unpin, W: AsyncWrite + Unpin> RegistrationClient<R, W> {
 
     async fn ensure_bootstrap(&mut self) -> io::Result<()> {
         if !self.bootstrapped {
-            self.bootstrapped = true;
             // question 0 is the bootstrap; it is intentionally never finished so
             // that pipelined calls on it stay valid for the connection lifetime.
+            // send() poisons the stream on failure, so no reuse after error.
             self.send(&bootstrap_message(0)).await?;
+            self.bootstrapped = true;
         }
         Ok(())
     }
@@ -678,7 +683,7 @@ pub fn encode_connect_request(r: &ConnectRequest) -> Vec<u8> {
     let mut out = Vec::new();
     out.extend_from_slice(&DATA_STREAM_SIGNATURE);
     out.extend_from_slice(PROTOCOL_VERSION);
-    out.extend_from_slice(&b.into_bytes());
+    out.extend_from_slice(&b.try_into_bytes().unwrap_or_default());
     out
 }
 
@@ -703,7 +708,7 @@ pub fn encode_connect_response(r: &ConnectResponse) -> Vec<u8> {
     let mut out = Vec::new();
     out.extend_from_slice(&DATA_STREAM_SIGNATURE);
     out.extend_from_slice(PROTOCOL_VERSION);
-    out.extend_from_slice(&b.into_bytes());
+    out.extend_from_slice(&b.try_into_bytes().unwrap_or_default());
     out
 }
 

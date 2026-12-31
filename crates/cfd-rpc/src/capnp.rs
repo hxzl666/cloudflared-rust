@@ -222,16 +222,9 @@ impl Builder {
     }
 
     /// Finish and return the stream-framed bytes (one segment).
-    pub fn try_into_bytes(self) -> io::Result<Vec<u8>> {
+    pub fn try_into_bytes(mut self) -> io::Result<Vec<u8>> {
         if self.failed {
             return Err(bad("builder message too large"));
-        }
-        Ok(self.into_bytes())
-    }
-
-    pub fn into_bytes(mut self) -> Vec<u8> {
-        if self.failed {
-            return Vec::new();
         }
         let words = (self.buf.len() / 8 - 0) as u32;
         // segment 0 includes the root pointer word that we reserved.
@@ -239,7 +232,7 @@ impl Builder {
         out.extend_from_slice(&0u32.to_le_bytes());
         out.extend_from_slice(&words.to_le_bytes());
         out.append(&mut self.buf);
-        out
+        Ok(out)
     }
 }
 
@@ -595,7 +588,7 @@ mod tests {
         b.set_text(l.elem(0), 0, "k0");
         b.set_text(l.elem(0), 1, "v0");
         b.set_text(l.elem(1), 0, "k1");
-        let bytes = b.into_bytes();
+        let bytes = b.try_into_bytes().unwrap_or_default();
         let m = Message::from_bytes(&bytes).unwrap();
         let r = m.root().unwrap().unwrap();
         assert_eq!(r.u32(0), 0xdead_beef);
@@ -618,7 +611,7 @@ mod tests {
         let mut b = Builder::new();
         let r = b.init_root(1, 0);
         b.set_u32(r, 0, 5);
-        let bytes = b.into_bytes();
+        let bytes = b.try_into_bytes().unwrap_or_default();
         assert_eq!(
             bytes,
             [
