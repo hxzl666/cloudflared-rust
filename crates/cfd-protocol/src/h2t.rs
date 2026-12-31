@@ -329,6 +329,10 @@ fn convert_request(req: &Request<h2::RecvStream>, kind: ReqKind) -> Result<(Prox
         }
         headers.retain(|(k, _)| !k.eq_ignore_ascii_case("te"));
     }
+    if kind != ReqKind::Http {
+        // No body is forwarded for WebSocket/TCP; never leak Content-Length.
+        headers.retain(|(k, _)| !k.eq_ignore_ascii_case("content-length"));
+    }
     let mut declared: Option<u64> = None;
     let body_mode = if kind != ReqKind::Http {
         BodyMode::None
