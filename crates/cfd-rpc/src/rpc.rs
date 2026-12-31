@@ -427,11 +427,12 @@ pub struct RegistrationClient<R, W> {
     w: W,
     next_q: u32,
     bootstrapped: bool,
+    poisoned: bool,
 }
 
 impl<R: AsyncRead + Unpin, W: AsyncWrite + Unpin> RegistrationClient<R, W> {
     pub fn new(r: R, w: W) -> Self {
-        RegistrationClient { r, w, next_q: 1, bootstrapped: false }
+        RegistrationClient { r, w, next_q: 1, bootstrapped: false, poisoned: false }
     }
 
     pub fn into_parts(self) -> (R, W) {
@@ -439,13 +440,22 @@ impl<R: AsyncRead + Unpin, W: AsyncWrite + Unpin> RegistrationClient<R, W> {
     }
 
     async fn send(&mut self, bytes: &[u8]) -> io::Result<()> {
+        if self.poisoned {
+            return Err(io::Error::new(io::ErrorKind::BrokenPipe, "RPC stream poisoned by earlier write failure"));
+        }
         let fut = async {
             self.w.write_all(bytes).await?;
             self.w.flush().await
         };
-        tokio::time::timeout(std::time::Duration::from_secs(30), fut)
+        let r = tokio::time::timeout(std::time::Duration::from_secs(30), fut)
             .await
-            .map_err(|_| io::Error::new(io::ErrorKind::TimedOut, "RPC write timeout"))?
+            .map_err(|_| io::Error::new(io::ErrorKind::TimedOut, "RPC write timeout"))
+            .and_then(|x| x);
+        if r.is_err() {
+            // A partial frame may have been written; never reuse this stream.
+            self.poisoned = true;
+        }
+        r
     }
 
     async fn ensure_bootstrap(&mut self) -> io::Result<()> {

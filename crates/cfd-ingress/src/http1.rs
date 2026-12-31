@@ -54,7 +54,11 @@ pub fn strict_body_mode(headers: &[(String, Vec<u8>)], chunked_default: bool) ->
     let mut parsed: Option<u64> = None;
     for c in &cls {
         for piece in c.split(',') {
-            let n: u64 = piece.trim().parse().map_err(|_| bad("invalid Content-Length"))?;
+            let piece = piece.trim();
+            if piece.is_empty() || !piece.bytes().all(|b| b.is_ascii_digit()) {
+                return Err(bad("invalid Content-Length"));
+            }
+            let n: u64 = piece.parse().map_err(|_| bad("invalid Content-Length"))?;
             match parsed {
                 None => parsed = Some(n),
                 Some(m) if m != n => return Err(bad("conflicting Content-Length")),
