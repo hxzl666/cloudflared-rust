@@ -111,7 +111,16 @@ impl Router {
             return Outcome::Error("no ingress rule matched".into());
         };
         match &rule.service {
-            Service::Status(code) => Outcome::Http { status: *code, headers: vec![], body: RespBody::empty() },
+            Service::Status(code) => {
+                // Drain (and thereby length-validate) the request body so a
+                // malformed Content-Length is rejected on this path too.
+                let mut body = body;
+                let mut sink = tokio::io::sink();
+                match tokio::io::copy(&mut body, &mut sink).await {
+                    Ok(_) => Outcome::Http { status: *code, headers: vec![], body: RespBody::empty() },
+                    Err(e) => Outcome::Error(format!("invalid request body: {e}")),
+                }
+            }
             Service::Tcp { host, port } => {
                 if req.kind != ReqKind::WebSocket {
                     return Outcome::Error("tcp:// ingress services require a WebSocket connection".into());
