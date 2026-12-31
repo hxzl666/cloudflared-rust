@@ -617,9 +617,14 @@ where
             }
             _ => None,
         };
-        if let Some(Ok(bytes)) = reply {
-            w.write_all(&bytes).await?;
-            w.flush().await?;
+        match reply {
+            Some(Ok(bytes)) => {
+                w.write_all(&bytes).await?;
+                w.flush().await?;
+            }
+            // Encoding failure is explicit, never a silently dropped reply.
+            Some(Err(e)) => return Err(RpcError::Io(e)),
+            None => {}
         }
     }
 }

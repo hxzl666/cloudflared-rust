@@ -408,6 +408,17 @@ mod tests {
         assert!(!s.maybe_fallback(1, false));
         assert!(s.maybe_fallback(100, false));
         assert_eq!(s.current(), Protocol::Http2);
+        // recovery probe: after the probe window on HTTP/2, current() lets
+        // new connections try QUIC once; a failed probe falls back again
+        // and re-arms the window (no flapping within a window).
+        let s = Selector::new(ProtocolMode::Auto, 8);
+        assert!(s.maybe_fallback(8, false));
+        assert_eq!(s.current(), Protocol::Http2);
+        *s.fallback_at.lock().unwrap() =
+            Some(std::time::Instant::now() - QUIC_RECOVERY_PROBE - std::time::Duration::from_secs(1));
+        assert_eq!(s.current(), Protocol::Quic);
+        assert!(s.maybe_fallback(8, false));
+        assert_eq!(s.current(), Protocol::Http2);
         // explicit modes never switch
         let s = Selector::new(ProtocolMode::Quic, 8);
         assert!(!s.maybe_fallback(100, true));

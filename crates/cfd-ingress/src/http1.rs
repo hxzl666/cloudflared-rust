@@ -22,16 +22,21 @@ pub enum BodyMode {
 /// Strict request body framing: invalid/conflicting Content-Length or
 /// Transfer-Encoding is an error, never silently downgraded.
 pub fn strict_body_mode(headers: &[(String, Vec<u8>)], chunked_default: bool) -> io::Result<BodyMode> {
-    let vals = |n: &str| -> Vec<String> {
-        headers
-            .iter()
-            .filter(|(k, _)| k.eq_ignore_ascii_case(n))
-            .map(|(_, v)| String::from_utf8_lossy(v).trim().to_string())
-            .collect()
-    };
-    let te = vals("transfer-encoding");
-    let cls = vals("content-length");
     let bad = |m: &str| io::Error::new(io::ErrorKind::InvalidInput, m.to_string());
+    // Framing headers are parsed on raw bytes: non-ASCII/control bytes are
+    // rejected outright, never lossy-decoded into a different value.
+    let vals = |n: &str| -> io::Result<Vec<String>> {
+        let mut out = Vec::new();
+        for (k, v) in headers.iter().filter(|(k, _)| k.eq_ignore_ascii_case(n)) {
+            if v.iter().any(|&b| (b < b' ' && b != b'\t') || b >= 0x7f) {
+                return Err(bad("invalid framing header bytes"));
+            }
+            out.push(String::from_utf8(v.clone()).map_err(|_| bad("invalid framing header bytes"))?.trim().to_string());
+        }
+        Ok(out)
+    };
+    let te = vals("transfer-encoding")?;
+    let cls = vals("content-length")?;
     if !te.is_empty() && !cls.is_empty() {
         return Err(bad("both Transfer-Encoding and Content-Length present"));
     }
