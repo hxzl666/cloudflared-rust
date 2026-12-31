@@ -252,7 +252,53 @@ async fn handle_control(
     run_control(H2Reader::new(req.into_body()), H2Writer::new(ss), ctx, local_ip).await
 }
 
-fn convert_request(req: &Request<h2::RecvStream>, kind: ReqKind) -> Result<ProxyRequest, String> {
+/// Counts body bytes and errors if they disagree with the declared
+/// Content-Length (H2 DATA length vs header mismatch is malformed).
+struct DeclaredLengthReader {
+    inner: BoxRead,
+    declared: u64,
+    seen: u64,
+    done: bool,
+}
+
+impl tokio::io::AsyncRead for DeclaredLengthReader {
+    fn poll_read(
+        mut self: std::pin::Pin<&mut Self>,
+        cx: &mut std::task::Context<'_>,
+        out: &mut tokio::io::ReadBuf<'_>,
+    ) -> std::task::Poll<std::io::Result<()>> {
+        if self.done {
+            return std::task::Poll::Ready(Ok(()));
+        }
+        let before = out.filled().len();
+        match std::pin::Pin::new(&mut self.inner).poll_read(cx, out) {
+            std::task::Poll::Ready(Ok(())) => {
+                let n = (out.filled().len() - before) as u64;
+                if n == 0 {
+                    self.done = true;
+                    if self.seen != self.declared {
+                        return std::task::Poll::Ready(Err(std::io::Error::new(
+                            std::io::ErrorKind::InvalidData,
+                            "HTTP/2 body shorter than Content-Length",
+                        )));
+                    }
+                } else {
+                    self.seen += n;
+                    if self.seen > self.declared {
+                        return std::task::Poll::Ready(Err(std::io::Error::new(
+                            std::io::ErrorKind::InvalidData,
+                            "HTTP/2 body longer than Content-Length",
+                        )));
+                    }
+                }
+                std::task::Poll::Ready(Ok(()))
+            }
+            other => other,
+        }
+    }
+}
+
+fn convert_request(req: &Request<h2::RecvStream>, kind: ReqKind) -> Result<(ProxyRequest, Option<u64>), String> {
     let hm = req.headers();
     let authority = req
         .uri()
@@ -283,17 +329,22 @@ fn convert_request(req: &Request<h2::RecvStream>, kind: ReqKind) -> Result<Proxy
         }
         headers.retain(|(k, _)| !k.eq_ignore_ascii_case("te"));
     }
+    let mut declared: Option<u64> = None;
     let body_mode = if kind != ReqKind::Http {
         BodyMode::None
     } else {
         // Validate Content-Length syntax/conflicts, but forward the actual
         // H2 body as chunked: a declared length that disagrees with the
         // DATA frames must not truncate or pad the origin request.
-        cfd_ingress::http1::strict_body_mode(&headers, true).map_err(|e| e.to_string())?;
+        declared = match cfd_ingress::http1::strict_body_mode(&headers, true).map_err(|e| e.to_string())? {
+            BodyMode::Length(n) => Some(n),
+            BodyMode::None => Some(0),
+            BodyMode::Chunked => None,
+        };
         headers.retain(|(k, _)| !k.eq_ignore_ascii_case("content-length"));
         if req.body().is_end_stream() { BodyMode::None } else { BodyMode::Chunked }
     };
-    Ok(ProxyRequest {
+    Ok((ProxyRequest {
         kind,
         method: req.method().as_str().to_string(),
         host: authority.clone(),
@@ -301,7 +352,7 @@ fn convert_request(req: &Request<h2::RecvStream>, kind: ReqKind) -> Result<Proxy
         headers,
         body_mode,
         dest: authority,
-    })
+    }, declared))
 }
 
 async fn handle_request(kind: StreamType, req: Request<h2::RecvStream>, mut respond: h2::server::SendResponse<Bytes>, router: Arc<Router>) {
@@ -315,7 +366,7 @@ async fn handle_request(kind: StreamType, req: Request<h2::RecvStream>, mut resp
         StreamType::Tcp => ReqKind::Tcp,
         _ => ReqKind::Http,
     };
-    let mut preq = match convert_request(&req, rk) {
+    let (mut preq, declared) = match convert_request(&req, rk) {
         Ok(p) => p,
         Err(msg) => {
             cfd_ingress::log_warn!("rejecting malformed request framing: {msg}");
@@ -323,12 +374,24 @@ async fn handle_request(kind: StreamType, req: Request<h2::RecvStream>, mut resp
             return;
         }
     };
-    if rk == ReqKind::Http && req.body().is_end_stream() && preq.body_mode == BodyMode::Chunked {
-        preq.body_mode = BodyMode::None;
+    if rk == ReqKind::Http && req.body().is_end_stream() {
+        if declared.is_some_and(|d| d > 0) {
+            cfd_ingress::log_warn!("rejecting HTTP/2 request: Content-Length but empty body");
+            let _ = respond.send_response(cloudflared_error_response(), true);
+            return;
+        }
+        if preq.body_mode == BodyMode::Chunked {
+            preq.body_mode = BodyMode::None;
+        }
     }
     let rs = req.into_body();
     let (body, keep): (BoxRead, Option<h2::RecvStream>) = if rk == ReqKind::Http {
-        (Box::new(H2Reader::new(rs)), None)
+        let inner: BoxRead = Box::new(H2Reader::new(rs));
+        let body: BoxRead = match declared {
+            Some(d) => Box::new(DeclaredLengthReader { inner, declared: d, seen: 0, done: false }),
+            None => inner,
+        };
+        (body, None)
     } else {
         (Box::new(tokio::io::empty()), Some(rs))
     };
