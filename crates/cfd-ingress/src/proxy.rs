@@ -132,6 +132,11 @@ impl Router {
                 }
             }
             Service::Unix { path } => {
+                #[cfg(not(unix))]
+                {
+                    return Outcome::Error(format!("unix:{path} origin is not supported on this platform"));
+                }
+                #[cfg(unix)]
                 let stream = tokio::time::timeout(rule.origin.connect_timeout, tokio::net::UnixStream::connect(path)).await;
                 match stream {
                     Ok(Ok(unix)) => match forward_http_stream(rule, Box::new(unix), req, body).await {

@@ -439,8 +439,13 @@ impl<R: AsyncRead + Unpin, W: AsyncWrite + Unpin> RegistrationClient<R, W> {
     }
 
     async fn send(&mut self, bytes: &[u8]) -> io::Result<()> {
-        self.w.write_all(bytes).await?;
-        self.w.flush().await
+        let fut = async {
+            self.w.write_all(bytes).await?;
+            self.w.flush().await
+        };
+        tokio::time::timeout(std::time::Duration::from_secs(30), fut)
+            .await
+            .map_err(|_| io::Error::new(io::ErrorKind::TimedOut, "RPC write timeout"))?
     }
 
     async fn ensure_bootstrap(&mut self) -> io::Result<()> {
