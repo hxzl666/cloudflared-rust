@@ -210,7 +210,7 @@ pub fn version_string(short: bool) -> String {
 }
 
 pub fn help_text() -> &'static str {
-    "cloudflared-rust - Cloudflare Tunnel client (Rust v0.1.0)\n\
+    "cloudflared-rust - Cloudflare Tunnel client (Rust v0.1.2)\n\
 \n\
 USAGE:\n\
     cloudflared-rust [GLOBAL OPTIONS] COMMAND [COMMAND OPTIONS]\n\

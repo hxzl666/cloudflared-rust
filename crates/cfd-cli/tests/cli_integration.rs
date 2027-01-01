@@ -11,11 +11,11 @@ fn cli_version_outputs() {
     let out = bin().arg("--version").output().unwrap();
     assert!(out.status.success());
     let s = String::from_utf8_lossy(&out.stdout);
-    assert!(s.contains("cloudflared version 0.1.0"), "got: {s}");
+    assert!(s.contains("cloudflared version 0.1.2"), "got: {s}");
 
     let out = bin().args(["version", "--short"]).output().unwrap();
     assert!(out.status.success());
-    assert_eq!(String::from_utf8_lossy(&out.stdout).trim(), "0.1.0");
+    assert_eq!(String::from_utf8_lossy(&out.stdout).trim(), "0.1.2");
 }
 
 #[test]

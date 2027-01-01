@@ -113,7 +113,7 @@ dependencies = [
 
 [[package]]
 name = "cfd-cli"
-version = "0.1.1"
+version = "0.1.2"
 dependencies = [
  "cfd-ingress",
  "cfd-protocol",
@@ -129,7 +129,7 @@ dependencies = [
 
 [[package]]
 name = "cfd-ingress"
-version = "0.1.1"
+version = "0.1.2"
 dependencies = [
  "base64 0.22.1",
  "bytes",
@@ -151,7 +151,7 @@ dependencies = [
 
 [[package]]
 name = "cfd-protocol"
-version = "0.1.1"
+version = "0.1.2"
 dependencies = [
  "base64 0.22.1",
  "bytes",
@@ -172,7 +172,7 @@ dependencies = [
 
 [[package]]
 name = "cfd-rpc"
-version = "0.1.1"
+version = "0.1.2"
 dependencies = [
  "tokio",
 ]
