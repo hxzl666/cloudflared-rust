@@ -1,0 +1,21 @@
+root agent idle; waiting for 1 background task(s) to finish
+Waiting for the mock-edge integration test suite to complete.
+Running the mock-edge integration tests with a timeout to inspect QUIC behavior.
+Waiting a few seconds for the fallback test timeout output.
+Waiting for the mock-edge test run to finish so we can inspect the exact failure output.
+Downloading the `aarch64-unknown-linux-gnu` rustup target and checking available arm64 musl toolchains.
+Building the `x86_64-unknown-linux-gnu` release binary.
+Waiting for `x86_64-unknown-linux-musl` and `aarch64-unknown-linux-gnu` release builds to finish. Meanwhile, the `x86_64-unknown-linux-gnu` binary is 4.9 MiB (vs 39 MiB official), idle RSS is 5,592 kB (vs 42,988 kB official), and `tunnel ingress validate` matched official exit codes 10/10.
+Building the 4th release target (`aarch64-unknown-linux-musl`). The first three targets (`x86_64-unknown-linux-gnu` at 4.9M, `x86_64-unknown-linux-musl` at 5.0M, `aarch64-unknown-linux-gnu` at 4.4M) are complete.
+`cloudflared-rust` v0.1.0 is complete, tested, built for all 4 Linux targets, packaged, and committed.
+
+### Summary
+- **Workspace & Crates:** Finished [cfd-protocol](file:///home/hatch/workspace/cloudflared-rust/crates/cfd-protocol/src/lib.rs) (credentials, DNS SRV + DoT, edge discovery, TLS 1.3 + embedded Cloudflare CAs, QUIC, inverted HTTP/2, supervisor/fallback/backoff) and implemented [cfd-cli](file:///home/hatch/workspace/cloudflared-rust/crates/cfd-cli/src/app.rs) producing the `cloudflared-rust` v0.1.0 binary (`--version`, `version --short`, `tunnel --url`, `tunnel run`, `tunnel ingress validate`, signal handling, optional `--metrics`). Also caught and fixed a `quinn-proto` hang in [quic.rs](file:///home/hatch/workspace/cloudflared-rust/crates/cfd-protocol/src/quic.rs) caused by `max_concurrent_bidi_streams(1 << 60)` pre-allocation.
+- **Tests (`cargo test --workspace`):** **59 passed, 0 failed** across all crates (`cfd-rpc`: 9, `cfd-ingress`: 14, `cfd-protocol` unit: 23, [mock_edge.rs](file:///home/hatch/workspace/cloudflared-rust/crates/cfd-protocol/tests/mock_edge.rs): 4, `cfd-cli` unit: 6, [cli_integration.rs](file:///home/hatch/workspace/cloudflared-rust/crates/cfd-cli/tests/cli_integration.rs): 3), plus **10/10** exit-code parity on `tunnel ingress validate --json` vs official `cloudflared`.
+- **Release Builds & Packaging:** All 4 targets built cleanly and packaged into [cloudflared-rust-v0.1.0-linux-release.tar.gz](file:///home/hatch/workspace/cloudflared-rust/package/cloudflared-rust-v0.1.0-linux-release.tar.gz) (`8,327,348` bytes, SHA256 `2b0c42037deae5a38196849d1947d505e416ec1b9d2e2f2e1b36cdf8e8948a89`, recorded in [SHA256SUMS](file:///home/hatch/workspace/cloudflared-rust/package/SHA256SUMS)):
+  - `linux-amd64-glibc`: `5,116,152` bytes (4.9 MiB)
+  - `linux-amd64-musl`: `5,221,856` bytes (5.0 MiB, static-pie)
+  - `linux-arm64-glibc`: `4,537,816` bytes (4.4 MiB)
+  - `linux-arm64-musl`: `4,275,136` bytes (4.1 MiB, static)
+- **RSS & Binary Size vs Official `cloudflared` (`2026.10.7`):** `4.9 MiB` vs `39 MiB` binary (~8x smaller); `5,592 kB` (5.46 MiB) vs `42,988 kB` (41.98 MiB) idle RSS (~7.7x lower).
+- **Full Report:** See [BUILD.md](file:///home/hatch/workspace/cloudflared-rust/reports/BUILD.md) for verbatim test counts, binary SHA256s, VM quick-tunnel E2E attempts (`status 403` / TLS EOF via egress proxy), and unverified live-edge items.

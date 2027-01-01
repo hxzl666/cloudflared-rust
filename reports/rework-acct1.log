@@ -1,0 +1,23 @@
+root agent idle; waiting for 1 background task(s) to finish
+Testing is nearly complete; waiting for the remaining workspace tests to finish.
+All 66 workspace tests pass (including the new regression tests for P1-1, P1-2, `creds.rs`, and SIGTERM graceful shutdown). Now rebuilding all 4 release targets.
+The 4-target release build is in progress in the background; I will repackage and update `reports/BUILD.md` once it completes.
+Rework complete. All P1 findings, `creds.rs` panics/checks, SIGTERM graceful shutdown stalls, and cheap P2s have been fixed with regression tests, and all 4 release targets have been rebuilt and repackaged.
+
+### Fixes & Regression Tests
+- **P1-1 (`origin_response` panic):** Validated status codes via `http::StatusCode::from_u16` (falling back to `502` for out-of-range codes) and removed `.expect("valid response")` in [h2t.rs](file:///home/hatch/workspace/cloudflared-rust/crates/cfd-protocol/src/h2t.rs#L109-L120). Added `origin_response_out_of_range_status_falls_back_to_502`.
+- **P1-2 (Cap'n Proto reader panics):** Replaced all unchecked `self.segs[...]` indexing with `.get(...)`, validated double-far `c_seg` bounds, rejected negative composite-list counts and non-struct tags, capped list lengths at `MAX_LIST_ELEMENTS = 65_536`, and added checked arithmetic across the reader in [capnp.rs](file:///home/hatch/workspace/cloudflared-rust/crates/cfd-rpc/src/capnp.rs#L10-L12). Added `malformed_double_far_bad_segment_returns_err`, `malformed_struct_list_negative_and_huge_counts_return_err`, and `malformed_text_list_huge_count_returns_err`.
+- **P2-1 & P2-4 (`creds.rs`):** Validated ASCII before slicing in `parse_uuid()` (eliminating multibyte UTF-8 panics) and enforced the SPEC §1.6 minimum 32-byte secret length in [creds.rs](file:///home/hatch/workspace/cloudflared-rust/crates/cfd-protocol/src/creds.rs#L40-L71). Added `parse_uuid_multibyte_does_not_panic` and `short_tunnel_secret_rejected`.
+- **SIGTERM graceful shutdown & P2-3:**
+  - Registered `SIGTERM` synchronously in [app.rs](file:///home/hatch/workspace/cloudflared-rust/crates/cfd-cli/src/app.rs#L140-L165).
+  - Wired `shutdown` into `Edge::discover()` ([supervisor.rs](file:///home/hatch/workspace/cloudflared-rust/crates/cfd-protocol/src/supervisor.rs#L135-L138)), `registerConnection`/`updateLocalConfiguration` and capped `unregisterConnection` RPC timeout at `grace.min(2s)` ([ctrl.rs](file:///home/hatch/workspace/cloudflared-rust/crates/cfd-protocol/src/ctrl.rs#L180-L229)), QUIC connect/handshake/`handle_stream` signature timeout (5s) & RPC stream + scoped `inflight` to data streams + 100ms post-close wait ([quic.rs](file:///home/hatch/workspace/cloudflared-rust/crates/cfd-protocol/src/quic.rs#L64-L165)), and H2 dial/TLS/handshake/pre-control-stream wait + 100ms post-GOAWAY wait ([h2t.rs](file:///home/hatch/workspace/cloudflared-rust/crates/cfd-protocol/src/h2t.rs#L144-L208)).
+  - Added `cli_sigterm_graceful_shutdown_during_stalled_edge` in [cli_integration.rs](file:///home/hatch/workspace/cloudflared-rust/crates/cfd-cli/tests/cli_integration.rs#L48-L94).
+- **P2-5:** Removed unused `method_head` dead code in [h2t.rs](file:///home/hatch/workspace/cloudflared-rust/crates/cfd-protocol/src/h2t.rs#L284-L286).
+- **Deferred P2s (documented in [BUILD.md](file:///home/hatch/workspace/cloudflared-rust/reports/BUILD.md#L54-L56)):** P2-2 (`hello_world` service, out of scope per SPEC §2.3) and P2-6 (minor error wording / bad-token exit code 1 vs 255).
+
+### Verification & Release Artifacts
+- **Tests:** `CARGO_BUILD_JOBS=2 cargo test --workspace --offline` — **66 passed, 0 failed, 0 ignored** (up from 59).
+- **Rebuilt & Repackaged (`v0.1.0`):**
+  - [cloudflared-rust-v0.1.0-linux-release.tar.gz](file:///home/hatch/workspace/cloudflared-rust/package/cloudflared-rust-v0.1.0-linux-release.tar.gz) (`8,347,358` bytes)
+  - [SHA256SUMS](file:///home/hatch/workspace/cloudflared-rust/package/SHA256SUMS): `366e4b949513cb5f892386a1bc2396f32f1fd97d2b2fb8f3f56ca7dbddfe8823` (`sha256sum -c`: OK)
+  - Updated [reports/BUILD.md](file:///home/hatch/workspace/cloudflared-rust/reports/BUILD.md) with all 4 new binary sizes, hashes, test counts, and rework details.
